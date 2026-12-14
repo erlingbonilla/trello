@@ -18,6 +18,8 @@ interface BoardColumnProps {
   onReorderCard?: (cardId: string, pickerId: string, targetIndex: number) => void;
   onMoveCard?: (cardId: string, pickerId: string, direction: 'up' | 'down') => void;
   isSingleColumn?: boolean;
+  titleOverride?: string;
+  subtitleOverride?: string;
 }
 
 export const BoardColumn: React.FC<BoardColumnProps> = ({
@@ -35,6 +37,8 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
   onReorderCard,
   onMoveCard,
   isSingleColumn = false,
+  titleOverride,
+  subtitleOverride,
 }) => {
   const canModify = currentUser.role === 'master' || currentUser.role === 'asignador';
 
@@ -150,10 +154,10 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
 
           <div className="min-w-0">
             <h3 className="font-bold text-sm text-slate-900 truncate leading-tight flex items-center gap-1.5">
-              <span>{user.name}</span>
+              <span>{titleOverride || user.name}</span>
               {isDespacho && (
                 <span className="text-[10px] font-mono uppercase bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-normal">
-                  Auto
+                  {subtitleOverride || 'Auto'}
                 </span>
               )}
             </h3>

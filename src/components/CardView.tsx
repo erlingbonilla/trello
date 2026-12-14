@@ -58,16 +58,21 @@ export const CardView: React.FC<CardViewProps> = ({
     typeBadge: 'bg-emerald-800/60 text-white',
   };
 
-  // Codes finished calculation (for OV: finished / total - pending)
+  // Codes finished calculation (for OV: finished / total - pending; for manual TR: unique codes vs expectedLines or "?")
+  const isManualTr = card.type === 'TR' && Boolean(card.isManualTr);
   const items = card.items || [];
   const stItems = items.filter(item => item && item.location === 'ST');
   const itemsToCount = stItems.length > 0 ? stItems : items;
-  const totalCodes = itemsToCount.length;
-  const finishedCodes = itemsToCount.filter(item => 
-    isDespachoCard ? (item.isDispatched || (item.dispatchedQty || 0) >= item.requestedQty) : (item.isFinished || (item.pickedQty || 0) >= item.requestedQty)
-  ).length;
-  const pendingCodes = Math.max(0, totalCodes - finishedCodes);
-  const codeRatioStr = `${finishedCodes}/${totalCodes}-${pendingCodes}`;
+  const totalCodes = isManualTr && card.expectedLines ? card.expectedLines : itemsToCount.length;
+  const finishedCodes = isManualTr
+    ? (isDespachoCard ? (card.dispatchedUniqueCount ?? 0) : (card.pickedUniqueCount ?? 0))
+    : itemsToCount.filter(item =>
+        isDespachoCard ? (item.isDispatched || (item.dispatchedQty || 0) >= item.requestedQty) : (item.isFinished || (item.pickedQty || 0) >= item.requestedQty)
+      ).length;
+  const pendingCodes = isManualTr && !card.expectedLines ? -1 : Math.max(0, totalCodes - finishedCodes);
+  const codeRatioStr = isManualTr
+    ? (card.expectedLines ? `${finishedCodes}/${card.expectedLines}` : `${finishedCodes}/?`)
+    : `${finishedCodes}/${totalCodes}-${pendingCodes}`;
 
   // Unique Bodega Display
   const uniqueBodegaCodes = Array.from(
@@ -201,10 +206,28 @@ export const CardView: React.FC<CardViewProps> = ({
 
           {/* Products Preview: Show ONLY PENDING products (Finished ones are hidden from preview) */}
           {pendingItems.length === 0 ? (
-            <div className="bg-emerald-50 border border-emerald-200/70 rounded-lg p-2.5 text-center text-[11px] text-emerald-800 font-semibold flex items-center justify-center gap-1.5 my-1">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{isDespachoCard ? '¡Todo lo pickeado fue despachado!' : '¡Todos los productos pickeados!'}</span>
-            </div>
+            isManualTr && !card.expectedLines ? (
+              <div className="bg-amber-50 border border-amber-200/80 rounded-lg p-2.5 text-center text-[10.5px] text-amber-900 font-semibold flex items-center justify-center gap-1.5 my-1">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>
+                  {finishedCodes > 0
+                    ? `${finishedCodes} código${finishedCodes > 1 ? 's' : ''} registrado${finishedCodes > 1 ? 's' : ''} · Líneas: ?`
+                    : 'Esperando movimientos PIREQ en WMS · Líneas: ?'}
+                </span>
+              </div>
+            ) : isManualTr && card.expectedLines && finishedCodes < card.expectedLines ? (
+              <div className="bg-blue-50 border border-blue-200/80 rounded-lg p-2.5 text-center text-[10.5px] text-blue-900 font-semibold flex items-center justify-center gap-1.5 my-1">
+                <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>
+                  Avance TR: {finishedCodes}/{card.expectedLines} códigos únicos
+                </span>
+              </div>
+            ) : (
+              <div className="bg-emerald-50 border border-emerald-200/70 rounded-lg p-2.5 text-center text-[11px] text-emerald-800 font-semibold flex items-center justify-center gap-1.5 my-1">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{isDespachoCard ? '¡Todo lo pickeado fue despachado!' : '¡Todos los productos pickeados!'}</span>
+              </div>
+            )
           ) : (
             <div className="space-y-1.5 mb-2.5 bg-slate-50 rounded-lg p-2 border border-slate-100 text-xs">
               <div className="flex items-center justify-between text-[9.5px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/60 mb-1">
@@ -287,15 +310,27 @@ export const CardView: React.FC<CardViewProps> = ({
 
       {/* Card Footer: Code metrics, Pickers avatars & Action Buttons */}
       <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-100 flex items-center justify-between text-xs">
-        {/* Codes progress counter (e.g. 4/7-3 for OV) */}
+        {/* Codes progress counter (e.g. 4/7-3 for OV, 2/4 or 2/? for manual TR) */}
         <div
-          className="flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
-          title={`${finishedCodes} de ${totalCodes} terminados (${pendingCodes} pendientes)`}
+          className={`flex items-center gap-1 font-mono text-[11px] font-semibold px-2 py-0.5 rounded ${
+            isManualTr && !card.expectedLines
+              ? 'bg-amber-50 text-amber-900 border border-amber-300'
+              : 'bg-slate-100 text-slate-700'
+          }`}
+          title={
+            isManualTr
+              ? card.expectedLines
+                ? `${finishedCodes} de ${card.expectedLines} códigos únicos`
+                : `${finishedCodes} códigos únicos detectados · Total de líneas sin definir (?)`
+              : `${finishedCodes} de ${totalCodes} terminados (${pendingCodes} pendientes)`
+          }
         >
-          {finishedCodes === totalCodes ? (
+          {(!isManualTr && finishedCodes === totalCodes && totalCodes > 0) || (isManualTr && card.expectedLines && finishedCodes >= card.expectedLines) ? (
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
           ) : (
-            <span className="text-[9px] uppercase tracking-wider text-slate-500">ST:</span>
+            <span className="text-[9px] uppercase tracking-wider text-slate-500">
+              {isManualTr ? 'TR:' : 'ST:'}
+            </span>
           )}
           <span className="tabular-nums font-bold">{codeRatioStr}</span>
         </div>

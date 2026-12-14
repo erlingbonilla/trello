@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Card, User } from '../types';
-import { getTransactions } from '../services/dataStorage';
+import { getTransactions, pullBoardStateFromServer } from '../services/dataStorage';
 import { getLabelById } from '../data/labels';
 import { getTimeElapsed } from '../utils/timeAgo';
-import { X, CheckCircle2, Clock, Activity, BarChart2, Radio } from 'lucide-react';
+import { X, CheckCircle2, Clock, Activity, BarChart2, Radio, Check } from 'lucide-react';
 
 interface CardDetailModalProps {
   card: Card | null;
@@ -18,9 +18,62 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   card,
   isOpen,
   onClose,
+  onCardUpdated,
+  currentUser,
   allUsers,
 }) => {
+  const [trNote, setTrNote] = useState('');
+  const [trLines, setTrLines] = useState('');
+  const [savingTr, setSavingTr] = useState(false);
+
+  useEffect(() => {
+    if (card) {
+      setTrNote(card.note || card.client || '');
+      setTrLines(card.expectedLines && card.expectedLines > 0 ? String(card.expectedLines) : '');
+    }
+  }, [card]);
+
   if (!isOpen || !card) return null;
+
+  const canManageTr = card.type === 'TR' && (currentUser.role === 'master' || currentUser.role === 'asignador');
+
+  const handleSaveTrMeta = async () => {
+    setSavingTr(true);
+    try {
+      const res = await fetch(`/api/tr/card/${card.id}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          note: trNote.trim(),
+          expectedLines: trLines.trim() === '' ? null : Number(trLines),
+        }),
+      });
+      if (res.ok) {
+        await pullBoardStateFromServer();
+        onCardUpdated();
+      }
+    } finally {
+      setSavingTr(false);
+    }
+  };
+
+  const handleTrStatus = async (status: 'picking' | 'despacho' | 'completed') => {
+    setSavingTr(true);
+    try {
+      const res = await fetch(`/api/tr/card/${card.id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        await pullBoardStateFromServer();
+        onCardUpdated();
+        if (status === 'completed') onClose();
+      }
+    } finally {
+      setSavingTr(false);
+    }
+  };
 
   const isDespacho = card.status === 'despacho';
   const assignedPickers = allUsers.filter(u => card.assignedPickerIds.includes(u.id));
@@ -131,10 +184,81 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             <div className="flex-1">
               <span className="font-bold">Monitoreo de avance WMS: </span>
               <span className="text-emerald-800">
-                Los avances se descuentan automáticamente de los reportes del WMS en OneDrive. La tarjeta se retirará sola al completarse el 100%.
+                Los avances se descuentan automáticamente de los reportes del WMS en OneDrive.
+                {card.type === 'TR' && card.isManualTr && !card.expectedLines
+                  ? ' Este TR tiene líneas "?" (sin definir), por lo que no se cerrará automáticamente.'
+                  : ' La tarjeta se retirará sola al completarse el 100%.'}
               </span>
             </div>
           </div>
+
+          {/* Manual TR Control Panel (Master / Asignador) */}
+          {canManageTr && (
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="font-bold text-slate-900">Control de Traslado TR</span>
+                <span className="font-mono text-[11px] font-bold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded">
+                  Únicos PIREQ: {card.pickedUniqueCount ?? 0} / {card.expectedLines ?? '?'} · REQDEL: {card.dispatchedUniqueCount ?? 0}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={trNote}
+                  onChange={e => setTrNote(e.target.value)}
+                  placeholder="Bodega / Comentario"
+                  className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={trLines}
+                  onChange={e => setTrLines(e.target.value)}
+                  placeholder="Líneas (?)"
+                  className="w-28 px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveTrMeta}
+                  disabled={savingTr}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Guardar</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2 pt-1 flex-wrap">
+                {card.status !== 'despacho' && (
+                  <button
+                    type="button"
+                    onClick={() => handleTrStatus('despacho')}
+                    disabled={savingTr}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-md cursor-pointer"
+                  >
+                    Pasar a Despacho
+                  </button>
+                )}
+                {card.status !== 'picking' && (
+                  <button
+                    type="button"
+                    onClick={() => handleTrStatus('picking')}
+                    disabled={savingTr}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-md cursor-pointer"
+                  >
+                    Volver a Picking
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleTrStatus('completed')}
+                  disabled={savingTr}
+                  className="px-2.5 py-1 text-[11px] font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 rounded-md cursor-pointer"
+                >
+                  Marcar Despachado
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Products Table */}
           <div>

@@ -919,6 +919,14 @@ export function syncCardsWithTransactions(incomingTxs?: TransactionRecord[]): {
       }
     });
 
+    // For manual TRs, server reconciliation is the source of truth (unique-code tracking & "?" safeguard)
+    if (card.type === 'TR' && card.isManualTr) {
+      if (card.status !== 'completed') {
+        cardsToKeep.push(card);
+      }
+      return;
+    }
+
     if (card.status === 'picking') {
       const allItemsFinished = card.items.length > 0 && card.items.every(i => i.isFinished || (i.pickedQty || 0) >= i.requestedQty);
       const allItemsDispatched = card.items.length > 0 && card.items.every(i => i.isDispatched || (i.dispatchedQty || 0) >= i.requestedQty);

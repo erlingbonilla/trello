@@ -32,9 +32,10 @@ import { ManageLabelsModal } from './components/ManageLabelsModal';
 import { LoginModal } from './components/LoginModal';
 import { BulkImportModal } from './components/BulkImportModal';
 import { PkPendingModal } from './components/PkPendingModal';
+import { TransfersModal } from './components/TransfersModal';
 import * as XLSX from 'xlsx';
 import { validateAndCreateCard, reorderCard, moveCardPosition } from './services/dataStorage';
-import { Search, RotateCcw, Layers, Upload, Trash2, PackageCheck, Download } from 'lucide-react';
+import { Search, RotateCcw, Layers, Upload, Trash2, PackageCheck, Download, ArrowRightLeft } from 'lucide-react';
 
 export default function App() {
   // Initialization
@@ -119,6 +120,31 @@ export default function App() {
   const [manageLabelsOpen, setManageLabelsOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [pkModalOpen, setPkModalOpen] = useState(false);
+  const [transfersModalOpen, setTransfersModalOpen] = useState(false);
+  const [badgeCounts, setBadgeCounts] = useState<{ pkUnassignedCount: number; trUnassignedCount: number }>({
+    pkUnassignedCount: 0,
+    trUnassignedCount: 0,
+  });
+
+  const refreshBadges = () => {
+    fetch('/api/board/badges')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && data.success) {
+          setBadgeCounts({
+            pkUnassignedCount: data.pkUnassignedCount || 0,
+            trUnassignedCount: data.trUnassignedCount || 0,
+          });
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshBadges();
+    const badgeInterval = setInterval(refreshBadges, 15000);
+    return () => clearInterval(badgeInterval);
+  }, []);
 
   const handleCreateCardFromPk = (orderNumber: string, type: 'OV' | 'TR' | 'OF', pickerIds: string[]) => {
     fetch(`/api/onedrive/order/${orderNumber}`)
@@ -161,10 +187,11 @@ export default function App() {
   const [typeFilter, setTypeFilter] = useState<'ALL' | CardType>('ALL');
   const [labelFilter, setLabelFilter] = useState<string>('ALL');
 
-  // Reload data from localStorage
+  // Reload data from localStorage & refresh cached badges
   const refreshData = () => {
     setCards(getCards());
     setUsers(getUsers());
+    refreshBadges();
   };
 
   // Login handler
@@ -407,11 +434,32 @@ export default function App() {
 
                 <button
                   onClick={() => setPkModalOpen(true)}
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300 transition-colors shadow-2xs cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300 transition-colors shadow-2xs cursor-pointer"
                   title="Ver órdenes ST pendientes del archivo _pk del mes actual"
                 >
                   <PackageCheck className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Órdenes ST _pk</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-emerald-200/80 text-emerald-950">
+                    {badgeCounts.pkUnassignedCount}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => setTransfersModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-900 hover:text-black bg-amber-50 hover:bg-amber-100 px-2 py-0.5 rounded border border-amber-300 transition-colors shadow-2xs cursor-pointer"
+                  title="Gestionar traslados TR sin asignar, avance y resumen gerencial"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Traslados TR</span>
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.2 rounded ${
+                      badgeCounts.trUnassignedCount > 0
+                        ? 'bg-amber-400 text-amber-950 font-black'
+                        : 'bg-amber-200/70 text-amber-900'
+                    }`}
+                  >
+                    {badgeCounts.trUnassignedCount}
+                  </span>
                 </button>
 
                 <button
@@ -532,9 +580,27 @@ export default function App() {
       {/* Trello Board Canvas: Adaptive for Single Column (Mobile Phone) vs Multi Column (Desktop) */}
       <main className="flex-1 overflow-x-auto p-3 sm:p-6">
         {(() => {
-          const isSingleCol = (visibleColumns.length === 1 && !showDespachoColumn) || (visibleColumns.length === 0 && showDespachoColumn);
+          const isDespachoRole = currentUser.role === 'despacho';
+          const isSingleCol = visibleColumns.length === 1 && !showDespachoColumn;
+          const despachoCards = filteredCards.filter(
+            c =>
+              c.status !== 'completed' &&
+              (c.status === 'despacho' ||
+                (!c.isManualTr && (c.items || []).some(i => (i.pickedQty || 0) > (i.dispatchedQty || 0))))
+          );
+          const despachoOvCards = despachoCards.filter(c => c.type !== 'TR');
+          const despachoTrCards = despachoCards.filter(c => c.type === 'TR');
+
           return (
-            <div className={`flex items-start gap-4 pb-4 ${isSingleCol ? 'w-full max-w-lg mx-auto justify-center' : 'min-w-max'}`}>
+            <div
+              className={`flex items-start gap-4 pb-4 ${
+                isSingleCol
+                  ? 'w-full max-w-lg mx-auto justify-center'
+                  : isDespachoRole
+                  ? 'w-full max-w-4xl mx-auto justify-center flex-col sm:flex-row'
+                  : 'min-w-max'
+              }`}
+            >
               {/* Picker Columns (Each pickeador is a Trello List) */}
               {visibleColumns.map(picker => {
                 const pickerCards = filteredCards
@@ -542,7 +608,8 @@ export default function App() {
                     c =>
                       c.status === 'picking' &&
                       (c.assignedPickerIds || []).includes(picker.id) &&
-                      !((c.items || []).length > 0 && (c.items || []).every(i => i.isFinished || (i.pickedQty || 0) >= i.requestedQty))
+                      (c.isManualTr ||
+                        !((c.items || []).length > 0 && (c.items || []).every(i => i.isFinished || (i.pickedQty || 0) >= i.requestedQty)))
                   )
                   .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
 
@@ -569,16 +636,48 @@ export default function App() {
                 );
               })}
 
-              {/* Despacho Column */}
-              {showDespachoColumn && (
+              {/* Despacho Role: Split into 2 dedicated columns (OV/OF vs Traslados TR) */}
+              {showDespachoColumn && isDespachoRole && (
+                <>
+                  <BoardColumn
+                    key="column_despacho_ov"
+                    user={despachoUser}
+                    cards={despachoOvCards}
+                    currentUser={currentUser}
+                    allUsers={users}
+                    isDespacho={true}
+                    titleOverride="Despacho · OV / OF"
+                    subtitleOverride="PK"
+                    onOpenDetail={card => setSelectedCardForDetail(card)}
+                    onEditLabels={card => setSelectedCardForLabels(card)}
+                    onReassign={card => setSelectedCardForReassign(card)}
+                    onDelete={handleDeleteCard}
+                    isSingleColumn={false}
+                  />
+                  <BoardColumn
+                    key="column_despacho_tr"
+                    user={despachoUser}
+                    cards={despachoTrCards}
+                    currentUser={currentUser}
+                    allUsers={users}
+                    isDespacho={true}
+                    titleOverride="Despacho · Traslados TR"
+                    subtitleOverride="TR"
+                    onOpenDetail={card => setSelectedCardForDetail(card)}
+                    onEditLabels={card => setSelectedCardForLabels(card)}
+                    onReassign={card => setSelectedCardForReassign(card)}
+                    onDelete={handleDeleteCard}
+                    isSingleColumn={false}
+                  />
+                </>
+              )}
+
+              {/* Master / Asignador: Keep single Despacho column to avoid extra horizontal width */}
+              {showDespachoColumn && !isDespachoRole && (
                 <BoardColumn
                   key="column_despacho"
                   user={despachoUser}
-                  cards={filteredCards.filter(
-                    c =>
-                      (c.status === 'despacho' || (c.items || []).some(i => (i.pickedQty || 0) > (i.dispatchedQty || 0))) &&
-                      (c.items || []).some(i => (i.pickedQty || 0) > (i.dispatchedQty || 0))
-                  )}
+                  cards={despachoCards}
                   currentUser={currentUser}
                   allUsers={users}
                   isDespacho={true}
@@ -691,6 +790,20 @@ export default function App() {
         currentUser={currentUser}
         allUsers={users}
         onCreateCardFromPk={handleCreateCardFromPk}
+      />
+
+      <TransfersModal
+        isOpen={transfersModalOpen}
+        onClose={() => setTransfersModalOpen(false)}
+        currentUser={currentUser}
+        allUsers={users}
+        onDataChanged={() => {
+          pullBoardStateFromServer().then(res => {
+            if (res && res.cards) setCards(res.cards);
+            refreshBadges();
+          });
+        }}
+        onOpenCardDetail={card => setSelectedCardForDetail(card)}
       />
     </div>
   );

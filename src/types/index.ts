@@ -50,6 +50,61 @@ export interface Card {
   orderIndex?: number; // Manual priority position in picker column
   fechaImp?: string; // FECHA IMP from _pk file (DD/MM/YYYY)
   horaImp?: string; // HORA IMP from _pk file (HH:MM)
+  // Manual TR tracking & milestone timestamps
+  isManualTr?: boolean;
+  note?: string; // Bodega / Comentario (e.g. "FB TUBERIA", "SM Conductor")
+  expectedLines?: number; // Optional expected unique SKU lines (undefined => "?")
+  pickedUniqueCount?: number; // Unique SKU codes with PIREQ
+  dispatchedUniqueCount?: number; // Unique SKU codes with REQDEL
+  wmsPickerNames?: string[]; // Employee names seen in WMS PIREQ/REQDEL
+  createdBy?: string;
+  assignedAt?: string; // When assigned to picker(s)
+  wmsFirstPickAt?: string; // Earliest PIREQ date/time from WMS
+  pickedCompletedAt?: string; // When moved to despacho
+  completedAt?: string; // When dispatched / closed
+  manualStatusLock?: 'despacho' | 'completed'; // Manual override when expectedLines is "?"
+}
+
+export interface UnassignedTrItem {
+  id: string;
+  orderNumber: string; // 9 digits
+  note: string; // Bodega / Comentario
+  expectedLines?: number; // undefined means "?"
+  labels: string[];
+  createdAt: string;
+  createdBy: string;
+  updatedAt?: string;
+}
+
+export interface WmsUnregisteredTr {
+  orderNumber: string;
+  status: 'sin_despachar' | 'despachado';
+  pickedUniqueCount: number;
+  dispatchedUniqueCount: number;
+  pickerNames: string[];
+  firstPickAt?: string;
+  lastPickAt?: string;
+  lastDispatchAt?: string;
+  bodegas: string[];
+}
+
+export interface TrSummaryRow {
+  source: 'unassigned' | 'board' | 'wms_only';
+  id: string;
+  orderNumber: string;
+  note: string;
+  status: 'sin_asignar' | 'en_proceso' | 'sin_despachar' | 'despachado';
+  expectedLines?: number;
+  pickedUniqueCount: number;
+  dispatchedUniqueCount: number;
+  assignedPickerIds: string[];
+  wmsPickerNames: string[];
+  createdAt?: string;
+  assignedAt?: string;
+  wmsFirstPickAt?: string;
+  pickedCompletedAt?: string;
+  completedAt?: string;
+  createdBy?: string;
 }
 
 export interface PkOrderRecord {

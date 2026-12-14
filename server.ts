@@ -25,6 +25,8 @@ async function startServer() {
   let cachedPkMap = new Map<string, { fechaImp?: string; horaImp?: string }>();
   let cachedPkFileName: string = '';
   let cachedPkMonth: string = '';
+  let cachedPkUnassignedResult: any = null;
+  let pkBadgeDirty = true;
   let isSyncing = false;
   let syncPromise: Promise<any> | null = null;
 
@@ -88,6 +90,7 @@ async function startServer() {
       });
       cachedPkMap = pkMap;
     }
+    pkBadgeDirty = true;
   };
 
   const resolvePkInfo = (orderNumber: string, existingPo?: string): { po?: string; fechaImp?: string; horaImp?: string } => {
@@ -153,15 +156,7 @@ async function startServer() {
     });
   });
 
-  // Endpoint to get unassigned ST orders for the current month's _pk file
-  app.get('/api/onedrive/pk-unassigned', async (_req, res) => {
-    if (!cachedSyncResult || cachedLiOrderMap.size === 0) {
-      try {
-        await performFolderSync();
-      } catch (err: any) {
-        console.warn('[pk-unassigned] Auto-sync failed:', err.message);
-      }
-    }
+  const computePkUnassigned = () => {
     const now = new Date();
     const currentMonthStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
 
@@ -197,17 +192,12 @@ async function startServer() {
       const realOrderNum = String(firstRow.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
       if (!realOrderNum || realOrderNum === '000000000') return;
 
-      // Deduplicate if multiple pk rows refer to the same order
       if (seenOrderNumbers.has(realOrderNum)) return;
-
-      // 1. Skip if order is already active on the board (by orderNumber or by PO)
       if (activeBoardOrders.has(realOrderNum) || activeBoardOrders.has(cleanCorr)) return;
 
-      // 2. Check _li records for this order: filter items in ST location
       const stRows = liRows.filter(r => isSTLocation(r.bodegaCode));
-      if (stRows.length === 0) return; // Must have items in ST location
+      if (stRows.length === 0) return;
 
-      // 3. Check if WMS transactions already show DL (already dispatched/closed)
       const txs = [
         ...(cachedTxOrderMap.get(realOrderNum) || []),
         ...(cleanCorr !== realOrderNum ? (cachedTxOrderMap.get(cleanCorr) || []) : []),
@@ -219,9 +209,8 @@ async function startServer() {
         return t.cantDelta < 0 && (txType === 'DL' || txType === 'REQDEL' || txType === 'TRPROD');
       });
 
-      if (hasDl) return; // Already finished and dispatched in WMS
+      if (hasDl) return;
 
-      // 4. Calculate picking progress for each ST item
       let allItemsFinished = true;
       let anyItemPicked = false;
       let finishedItemsCount = 0;
@@ -231,7 +220,7 @@ async function startServer() {
         const rProdClean = String(r.productCode || '').replace(/^0+/, '').toUpperCase();
         const prodTxs = stTxs.filter(t => {
           const tProdClean = String(t.productCode || '').replace(/^0+/, '').toUpperCase();
-          return tProdClean === rProdClean;
+          return tCodeMatch(tProdClean, rProdClean);
         });
 
         let pickedTotal = 0;
@@ -266,8 +255,6 @@ async function startServer() {
         };
       });
 
-      // Strict user rule: If the order was ALREADY COMPLETELY PICKED in WMS, omit it!
-      // (It has already been picked, so it does not need to be assigned to the board)
       if (stRows.length > 0 && allItemsFinished) {
         return;
       }
@@ -292,14 +279,32 @@ async function startServer() {
       });
     });
 
-    return res.json({
+    const result = {
       success: true,
       currentMonth: cachedPkMonth || currentMonthStr,
       fileName: cachedPkFileName || `${currentMonthStr}_pk`,
       totalPkOrders: cachedPkOrders.length,
       unassignedCount: unassignedOrders.length,
       unassignedOrders,
-    });
+    };
+    cachedPkUnassignedResult = result;
+    pkBadgeDirty = false;
+    return result;
+  };
+
+  const tCodeMatch = (a: string, b: string) => a === b;
+
+  // Endpoint to get unassigned ST orders for the current month's _pk file
+  app.get('/api/onedrive/pk-unassigned', async (_req, res) => {
+    if (!cachedSyncResult || cachedLiOrderMap.size === 0) {
+      try {
+        await performFolderSync();
+      } catch (err: any) {
+        console.warn('[pk-unassigned] Auto-sync failed:', err.message);
+      }
+    }
+    const result = computePkUnassigned();
+    return res.json(result);
   });
 
   app.post('/api/onedrive/pk-orders', (req, res) => {
@@ -321,6 +326,7 @@ async function startServer() {
       });
       cachedPkMap = pkMap;
     }
+    pkBadgeDirty = true;
     return res.json({ success: true, count: cachedPkOrders.length });
   });
 
@@ -444,6 +450,7 @@ async function startServer() {
   const boardCacheFile = path.resolve('.cache/board_state.json');
   let sharedCards: any[] = [];
   let sharedAudits: any[] = [];
+  let unassignedTrs: any[] = [];
 
   const loadBoardFromDisk = () => {
     try {
@@ -452,6 +459,7 @@ async function startServer() {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed.cards)) sharedCards = parsed.cards;
         if (Array.isArray(parsed.audits)) sharedAudits = parsed.audits;
+        if (Array.isArray(parsed.unassignedTrs)) unassignedTrs = parsed.unassignedTrs;
       }
     } catch (e) {
       console.warn('Could not load board cache:', e);
@@ -462,7 +470,11 @@ async function startServer() {
     try {
       const dir = path.dirname(boardCacheFile);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(boardCacheFile, JSON.stringify({ cards: sharedCards, audits: sharedAudits }), 'utf8');
+      fs.writeFileSync(
+        boardCacheFile,
+        JSON.stringify({ cards: sharedCards, audits: sharedAudits, unassignedTrs }),
+        'utf8'
+      );
     } catch (e) {
       console.warn('Could not save board cache:', e);
     }
@@ -632,14 +644,80 @@ async function startServer() {
         }
       }
 
-      // Check card completion / status
+      // Track unique product codes & WMS picker names + milestones for TR cards
+      if (card.type === 'TR') {
+        const pickedUniqueCodes = new Set<string>();
+        const dispatchedUniqueCodes = new Set<string>();
+        const wmsPickers = new Set<string>();
+        let earliestPick: string | undefined = card.wmsFirstPickAt;
+        let latestDispatch: string | undefined = undefined;
+
+        orderTxs.forEach((t: any) => {
+          const txType = String(t.transactionType || '').trim().toUpperCase();
+          const delta = typeof t.cantDelta === 'number' ? t.cantDelta : parseFloat(String(t.cantDelta).replace(',', '.')) || 0;
+          const prodClean = String(t.productCode || '').replace(/^0+/, '').toUpperCase();
+          if (delta < 0 && txType === 'PIREQ') {
+            if (prodClean) pickedUniqueCodes.add(prodClean);
+            if (t.employeeName) wmsPickers.add(String(t.employeeName).trim());
+            if (t.dateTime && (!earliestPick || String(t.dateTime) < String(earliestPick))) {
+              earliestPick = String(t.dateTime);
+            }
+          }
+          if (delta < 0 && txType === 'REQDEL') {
+            if (prodClean) dispatchedUniqueCodes.add(prodClean);
+            if (t.employeeName) wmsPickers.add(String(t.employeeName).trim());
+            if (t.dateTime && (!latestDispatch || String(t.dateTime) > String(latestDispatch))) {
+              latestDispatch = String(t.dateTime);
+            }
+          }
+        });
+
+        card.pickedUniqueCount = pickedUniqueCodes.size;
+        card.dispatchedUniqueCount = dispatchedUniqueCodes.size;
+        card.wmsPickerNames = Array.from(wmsPickers);
+        if (earliestPick) card.wmsFirstPickAt = earliestPick;
+
+        // Status rules for manual TR cards (with unique code counting & "?" safeguard)
+        if (card.isManualTr) {
+          const expected = typeof card.expectedLines === 'number' && card.expectedLines > 0 ? card.expectedLines : undefined;
+
+          if (card.manualStatusLock === 'completed') {
+            card.status = 'completed';
+            if (!card.completedAt) card.completedAt = latestDispatch || new Date().toISOString();
+          } else if (expected !== undefined) {
+            if (dispatchedUniqueCodes.size >= expected) {
+              card.status = 'completed';
+              if (!card.pickedCompletedAt) card.pickedCompletedAt = earliestPick || new Date().toISOString();
+              if (!card.completedAt) card.completedAt = latestDispatch || new Date().toISOString();
+            } else if (card.manualStatusLock === 'despacho' || pickedUniqueCodes.size >= expected) {
+              card.status = 'despacho';
+              if (!card.pickedCompletedAt) card.pickedCompletedAt = new Date().toISOString();
+            } else {
+              card.status = 'picking';
+            }
+          } else {
+            // expectedLines is "?" (undefined): NEVER auto-advance or auto-close!
+            if (card.manualStatusLock === 'despacho') {
+              card.status = 'despacho';
+              if (!card.pickedCompletedAt) card.pickedCompletedAt = new Date().toISOString();
+            } else {
+              card.status = 'picking';
+            }
+          }
+          return;
+        }
+      }
+
+      // Check card completion / status (OV, OF, legacy TR)
       const allDispatched = card.items.length > 0 && card.items.every((it: any) => it.isDispatched || (it.dispatchedQty || 0) >= it.requestedQty);
       const allPicked = card.items.length > 0 && card.items.every((it: any) => it.isFinished || (it.pickedQty || 0) >= it.requestedQty);
 
       if (allDispatched) {
         card.status = 'completed';
+        if (!card.completedAt) card.completedAt = new Date().toISOString();
       } else if (allPicked) {
         card.status = 'despacho';
+        if (!card.pickedCompletedAt) card.pickedCompletedAt = new Date().toISOString();
       } else {
         card.status = 'picking';
       }
@@ -671,6 +749,24 @@ async function startServer() {
     return res.json({ success: true, cards: sharedCards, audits: sharedAudits });
   });
 
+  // Lightweight cached badge counts for navbar/subheader buttons
+  app.get('/api/board/badges', (_req, res) => {
+    let pkCount = cachedPkUnassignedResult?.unassignedCount ?? 0;
+    if (pkBadgeDirty && cachedSyncResult && cachedPkOrders.length > 0) {
+      try {
+        pkCount = computePkUnassigned().unassignedCount;
+      } catch {
+        pkCount = cachedPkUnassignedResult?.unassignedCount ?? 0;
+      }
+    }
+    return res.json({
+      success: true,
+      pkUnassignedCount: pkCount,
+      trUnassignedCount: unassignedTrs.length,
+      isSynced: Boolean(cachedSyncResult),
+    });
+  });
+
   app.post('/api/board/state', (req, res) => {
     if (Array.isArray(req.body?.cards)) {
       // Protect server board: never let a newly connected client with an empty [] state overwrite existing server cards
@@ -682,6 +778,7 @@ async function startServer() {
       sharedAudits = req.body.audits;
     }
     reconcileCardsWithOneDrive();
+    pkBadgeDirty = true;
     saveBoardToDisk();
     return res.json({ success: true, cards: sharedCards, audits: sharedAudits });
   });
@@ -689,8 +786,303 @@ async function startServer() {
   app.post('/api/board/clear', (_req, res) => {
     sharedCards = [];
     sharedAudits = [];
+    pkBadgeDirty = true;
     saveBoardToDisk();
     return res.json({ success: true, message: 'Tablero vaciado con éxito en el servidor.' });
+  });
+
+  // =========================
+  // Manual TR Management & Executive Summary APIs
+  // =========================
+  const parseExpectedLines = (val: any): number | undefined => {
+    if (val === undefined || val === null || String(val).trim() === '') return undefined;
+    const n = parseInt(String(val), 10);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+
+  const normalizeWmsDateTime = (val?: any): string | undefined => {
+    if (val === undefined || val === null) return undefined;
+    const str = String(val).trim();
+    if (!str) return undefined;
+    // Detect Excel serial date number (e.g., 46368.4909837963)
+    if (/^\d{5}(\.\d+)?$/.test(str)) {
+      const serial = parseFloat(str);
+      if (Number.isFinite(serial) && serial > 20000 && serial < 80000) {
+        const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+        const dt = new Date(utcMs);
+        if (!isNaN(dt.getTime())) {
+          const yyyy = dt.getUTCFullYear();
+          const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(dt.getUTCDate()).padStart(2, '0');
+          const hh = String(dt.getUTCHours()).padStart(2, '0');
+          const min = String(dt.getUTCMinutes()).padStart(2, '0');
+          const ss = String(dt.getUTCSeconds()).padStart(2, '0');
+          return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+        }
+      }
+    }
+    return str;
+  };
+
+  app.get('/api/tr/overview', (_req, res) => {
+    reconcileCardsWithOneDrive();
+
+    const knownTrNumbers = new Set<string>();
+    unassignedTrs.forEach((tr: any) => {
+      knownTrNumbers.add(String(tr.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0'));
+    });
+
+    const boardTrs = sharedCards
+      .filter((c: any) => c.type === 'TR')
+      .map((c: any) => {
+        const cleanOrd = String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
+        knownTrNumbers.add(cleanOrd);
+        return {
+          ...c,
+          wmsFirstPickAt: normalizeWmsDateTime(c.wmsFirstPickAt),
+        };
+      });
+
+    // Detect TRs present ONLY in WMS (ITR + PIREQ/REQDEL in ST location) that were never loaded into the app
+    const wmsOnlyTrs: any[] = [];
+    cachedTxOrderMap.forEach((txs, ordKey) => {
+      if (!ordKey || ordKey === '000000000' || knownTrNumbers.has(ordKey)) return;
+      const itrTxs = (txs || []).filter((t: any) => {
+        if (!isSTLocation(t.bodega)) return false;
+        const sap = String(t.sapRef || '').trim().toUpperCase();
+        const txType = String(t.transactionType || '').trim().toUpperCase();
+        return sap.includes('ITR') && (txType === 'PIREQ' || txType === 'REQDEL');
+      });
+      if (itrTxs.length === 0) return;
+
+      const pickedCodes = new Set<string>();
+      const dispatchedCodes = new Set<string>();
+      const pickers = new Set<string>();
+      const bodegas = new Set<string>();
+      let firstPickAt: string | undefined;
+      let lastPickAt: string | undefined;
+      let lastDispatchAt: string | undefined;
+
+      itrTxs.forEach((t: any) => {
+        const txType = String(t.transactionType || '').trim().toUpperCase();
+        const delta = typeof t.cantDelta === 'number' ? t.cantDelta : parseFloat(String(t.cantDelta).replace(',', '.')) || 0;
+        const prodClean = String(t.productCode || '').replace(/^0+/, '').toUpperCase();
+        if (t.bodega) bodegas.add(String(t.bodega).trim());
+        if (t.employeeName) pickers.add(String(t.employeeName).trim());
+        const dt = normalizeWmsDateTime(t.dateTime);
+
+        if (delta < 0 && txType === 'PIREQ') {
+          if (prodClean) pickedCodes.add(prodClean);
+          if (dt && (!firstPickAt || dt < firstPickAt)) firstPickAt = dt;
+          if (dt && (!lastPickAt || dt > lastPickAt)) lastPickAt = dt;
+        }
+        if (delta < 0 && txType === 'REQDEL') {
+          if (prodClean) dispatchedCodes.add(prodClean);
+          if (dt && (!lastDispatchAt || dt > lastDispatchAt)) lastDispatchAt = dt;
+        }
+      });
+
+      if (pickedCodes.size === 0 && dispatchedCodes.size === 0) return;
+
+      const isDispatched = dispatchedCodes.size > 0 && dispatchedCodes.size >= pickedCodes.size;
+      wmsOnlyTrs.push({
+        orderNumber: ordKey,
+        status: isDispatched ? 'despachado' : 'sin_despachar',
+        pickedUniqueCount: pickedCodes.size,
+        dispatchedUniqueCount: dispatchedCodes.size,
+        pickerNames: Array.from(pickers),
+        firstPickAt,
+        lastPickAt,
+        lastDispatchAt,
+        bodegas: Array.from(bodegas),
+      });
+    });
+
+    wmsOnlyTrs.sort((a, b) =>
+      String(b.lastDispatchAt || b.lastPickAt || '').localeCompare(String(a.lastDispatchAt || a.lastPickAt || ''))
+    );
+
+    const enProceso = boardTrs.filter((c: any) => c.status === 'picking').length;
+    const sinDespachar = boardTrs.filter((c: any) => c.status === 'despacho').length;
+    const despachados = boardTrs.filter((c: any) => c.status === 'completed').length;
+    const wmsSinDespachar = wmsOnlyTrs.filter(w => w.status === 'sin_despachar').length;
+    const wmsDespachados = wmsOnlyTrs.filter(w => w.status === 'despachado').length;
+
+    return res.json({
+      success: true,
+      unassignedTrs,
+      boardTrs,
+      wmsOnlyTrs,
+      counts: {
+        sinAsignar: unassignedTrs.length,
+        enProceso,
+        sinDespachar,
+        despachados,
+        wmsOnlyTotal: wmsOnlyTrs.length,
+        wmsSinDespachar,
+        wmsDespachados,
+      },
+    });
+  });
+
+  app.post('/api/tr/create', (req, res) => {
+    const cleanOrd = String(req.body?.orderNumber || '').replace(/\D/g, '').slice(0, 9);
+    if (cleanOrd.length !== 9) {
+      return res.status(400).json({ success: false, message: 'El número de traslado debe tener exactamente 9 dígitos.' });
+    }
+    const note = String(req.body?.note || '').trim();
+    const expectedLines = parseExpectedLines(req.body?.expectedLines);
+    const createdBy = String(req.body?.createdBy || 'Master').trim();
+
+    const dupQueue = unassignedTrs.find((t: any) => t.orderNumber === cleanOrd);
+    if (dupQueue) {
+      return res.status(409).json({ success: false, message: `El TR #${cleanOrd} ya está en la cola Sin asignar.` });
+    }
+    const dupBoard = sharedCards.find((c: any) => c.type === 'TR' && c.orderNumber === cleanOrd && c.status !== 'completed');
+    if (dupBoard) {
+      return res.status(409).json({ success: false, message: `El TR #${cleanOrd} ya está activo en el tablero.` });
+    }
+
+    const now = new Date().toISOString();
+    const item = {
+      id: `trq_${Date.now()}_${cleanOrd}`,
+      orderNumber: cleanOrd,
+      note: note || 'TRASLADO BODEGA ST',
+      expectedLines,
+      labels: ['traslado'],
+      createdAt: now,
+      createdBy,
+      updatedAt: now,
+    };
+    unassignedTrs.unshift(item);
+    saveBoardToDisk();
+    return res.json({ success: true, item, unassignedCount: unassignedTrs.length });
+  });
+
+  app.patch('/api/tr/:id', (req, res) => {
+    const target = unassignedTrs.find((t: any) => t.id === req.params.id);
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Traslado no encontrado en cola.' });
+    }
+    if (req.body?.note !== undefined) {
+      target.note = String(req.body.note).trim() || 'TRASLADO BODEGA ST';
+    }
+    if ('expectedLines' in (req.body || {})) {
+      target.expectedLines = parseExpectedLines(req.body.expectedLines);
+    }
+    target.updatedAt = new Date().toISOString();
+    saveBoardToDisk();
+    return res.json({ success: true, item: target });
+  });
+
+  app.delete('/api/tr/:id', (req, res) => {
+    const idx = unassignedTrs.findIndex((t: any) => t.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, message: 'Traslado no encontrado en cola.' });
+    }
+    unassignedTrs.splice(idx, 1);
+    saveBoardToDisk();
+    return res.json({ success: true, unassignedCount: unassignedTrs.length });
+  });
+
+  app.post('/api/tr/:id/assign', (req, res) => {
+    const idx = unassignedTrs.findIndex((t: any) => t.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, message: 'Traslado no encontrado en cola.' });
+    }
+    const pickerIds: string[] = Array.isArray(req.body?.pickerIds)
+      ? req.body.pickerIds.filter((id: any) => typeof id === 'string' && id.trim())
+      : [];
+    if (pickerIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'Debe seleccionar al menos un pickeador.' });
+    }
+
+    const [trItem] = unassignedTrs.splice(idx, 1);
+    const now = new Date().toISOString();
+
+    const newCard = {
+      id: `card_${Date.now()}_${trItem.orderNumber}`,
+      type: 'TR',
+      orderNumber: trItem.orderNumber,
+      client: trItem.note || 'TRASLADO BODEGA ST',
+      note: trItem.note || 'TRASLADO BODEGA ST',
+      expectedLines: trItem.expectedLines,
+      pickedUniqueCount: 0,
+      dispatchedUniqueCount: 0,
+      wmsPickerNames: [],
+      isManualTr: true,
+      createdBy: trItem.createdBy,
+      createdAt: trItem.createdAt,
+      assignedAt: now,
+      updatedAt: now,
+      assignedPickerIds: pickerIds,
+      labels: Array.isArray(trItem.labels) && trItem.labels.includes('traslado')
+        ? trItem.labels
+        : ['traslado', ...(trItem.labels || [])],
+      isMulti: false,
+      status: 'picking',
+      items: [],
+    };
+
+    sharedCards = [...sharedCards.filter((c: any) => !(c.type === 'TR' && c.orderNumber === trItem.orderNumber)), newCard];
+    reconcileCardsWithOneDrive();
+    pkBadgeDirty = true;
+    saveBoardToDisk();
+
+    return res.json({ success: true, card: newCard, unassignedCount: unassignedTrs.length });
+  });
+
+  app.post('/api/tr/card/:cardId/update', (req, res) => {
+    const card = sharedCards.find((c: any) => c.id === req.params.cardId);
+    if (!card) {
+      return res.status(404).json({ success: false, message: 'Tarjeta no encontrada.' });
+    }
+    if (req.body?.note !== undefined) {
+      const cleanNote = String(req.body.note).trim() || 'TRASLADO BODEGA ST';
+      card.note = cleanNote;
+      if (card.type === 'TR') card.client = cleanNote;
+    }
+    if ('expectedLines' in (req.body || {})) {
+      card.expectedLines = parseExpectedLines(req.body.expectedLines);
+      card.isManualTr = true;
+      // Clear manual despacho lock if user sets expectedLines explicitly and wants auto-calc
+      if (card.manualStatusLock === 'despacho' && card.expectedLines) {
+        delete card.manualStatusLock;
+      }
+    }
+    card.updatedAt = new Date().toISOString();
+    reconcileCardsWithOneDrive();
+    saveBoardToDisk();
+    return res.json({ success: true, card });
+  });
+
+  app.post('/api/tr/card/:cardId/status', (req, res) => {
+    const card = sharedCards.find((c: any) => c.id === req.params.cardId);
+    if (!card) {
+      return res.status(404).json({ success: false, message: 'Tarjeta no encontrada.' });
+    }
+    const nextStatus = String(req.body?.status || '').trim();
+    const now = new Date().toISOString();
+    if (nextStatus === 'picking') {
+      delete card.manualStatusLock;
+      card.status = 'picking';
+    } else if (nextStatus === 'despacho') {
+      card.manualStatusLock = 'despacho';
+      card.status = 'despacho';
+      if (!card.pickedCompletedAt) card.pickedCompletedAt = now;
+    } else if (nextStatus === 'completed') {
+      card.manualStatusLock = 'completed';
+      card.status = 'completed';
+      if (!card.pickedCompletedAt) card.pickedCompletedAt = now;
+      if (!card.completedAt) card.completedAt = now;
+    } else {
+      return res.status(400).json({ success: false, message: 'Estado inválido.' });
+    }
+    card.isManualTr = true;
+    card.updatedAt = now;
+    pkBadgeDirty = true;
+    saveBoardToDisk();
+    return res.json({ success: true, card });
   });
 
   // Export active board cards (strictly Numero, Tipo, Pickeador)
