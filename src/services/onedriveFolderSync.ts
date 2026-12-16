@@ -60,25 +60,29 @@ export async function resolveOneDriveFolderContext(
   const spopath = urlObj.searchParams.get('spopath') || '/personal/a97927f4218d75aa/Documents/productividad';
   const cid = urlObj.searchParams.get('cid') || 'A97927F4218D75AA';
 
-  // 3. Query SharePoint REST API to list all files in folder
+  // 3. Query SharePoint REST API to list ALL files in folder ($top=500 + __next pagination)
   const encodedPath = encodeURIComponent(spopath);
-  const listFilesApi = `https://onedrive.live.com/personal/${cid.toLowerCase()}/_api/web/GetFolderByServerRelativeUrl('${encodedPath}')/Files?$select=Name,ServerRelativeUrl,Length,TimeLastModified`;
+  let nextFilesApi: string | null = `https://onedrive.live.com/personal/${cid.toLowerCase()}/_api/web/GetFolderByServerRelativeUrl('${encodedPath}')/Files?$select=Name,ServerRelativeUrl,Length,TimeLastModified&$top=500`;
+  const fileEntries: { Name: string; ServerRelativeUrl: string }[] = [];
 
-  const listRes = await fetch(listFilesApi, {
-    headers: {
-      Cookie: cookieHeader,
-      Accept: 'application/json;odata=verbose',
-      'User-Agent': userAgent,
-    },
-  });
+  while (nextFilesApi) {
+    const listRes = await fetch(nextFilesApi, {
+      headers: {
+        Cookie: cookieHeader,
+        Accept: 'application/json;odata=verbose',
+        'User-Agent': userAgent,
+      },
+    });
 
-  if (!listRes.ok) {
-    throw new Error(`Error ${listRes.status} al consultar archivos de la carpeta en SharePoint.`);
+    if (!listRes.ok) {
+      throw new Error(`Error ${listRes.status} al consultar archivos de la carpeta en SharePoint.`);
+    }
+
+    const listJson: any = await listRes.json();
+    const pageResults: { Name: string; ServerRelativeUrl: string }[] = listJson?.d?.results || [];
+    fileEntries.push(...pageResults);
+    nextFilesApi = listJson?.d?.__next || null;
   }
-
-  const listJson = await listRes.json();
-  const fileEntries: { Name: string; ServerRelativeUrl: string }[] =
-    listJson?.d?.results || [];
 
   const filesFound = fileEntries.map(f => f.Name);
 
@@ -97,15 +101,14 @@ export async function resolveOneDriveFolderContext(
     f => f.Name.toLowerCase().includes('productividad') && (f.Name.endsWith('.xlsx') || f.Name.endsWith('.csv'))
   );
 
-  // _pk file for current month (e.g. 202611_pk or 202612_pk)
-  const now = new Date();
-  const currentYearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+  // _pk file STRICTLY for current month (El Salvador timezone, e.g. 202612_pk)
+  // Closed previous months must not leak into current-month pending ST OVs
+  const svNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/El_Salvador' }));
+  const currentYearMonth = `${svNow.getFullYear()}${String(svNow.getMonth() + 1).padStart(2, '0')}`;
   const pkFiles = fileEntries.filter(f => f.Name.toLowerCase().includes('_pk'));
-  let currentPkFile = pkFiles.find(f => f.Name.includes(currentYearMonth) || f.Name.startsWith(currentYearMonth));
-  if (!currentPkFile && pkFiles.length > 0) {
-    pkFiles.sort((a, b) => b.Name.localeCompare(a.Name));
-    currentPkFile = pkFiles[0];
-  }
+  const currentPkFile = pkFiles.find(
+    f => f.Name.includes(currentYearMonth) || f.Name.startsWith(currentYearMonth)
+  );
 
   const pkMonthMatch = currentPkFile?.Name.match(/(\d{6})/);
   const pkMonthPrefix = pkMonthMatch ? pkMonthMatch[1] : currentYearMonth;

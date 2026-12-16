@@ -22,12 +22,14 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
   const [data, setData] = useState<{
     currentMonth: string;
     fileName: string;
+    missingPkFile?: boolean;
     totalPkOrders: number;
     unassignedCount: number;
     unassignedOrders: any[];
   }>({
     currentMonth: '',
     fileName: '',
+    missingPkFile: false,
     totalPkOrders: 0,
     unassignedCount: 0,
     unassignedOrders: [],
@@ -49,6 +51,7 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
           setData({
             currentMonth: json.currentMonth || '',
             fileName: json.fileName || '',
+            missingPkFile: Boolean(json.missingPkFile),
             totalPkOrders: json.totalPkOrders || 0,
             unassignedCount: json.unassignedCount || 0,
             unassignedOrders: json.unassignedOrders || [],
@@ -265,6 +268,16 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
             <div className="p-12 text-center text-slate-500 flex flex-col items-center justify-center gap-2">
               <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
               <p className="text-sm font-semibold">Cotejando órdenes con _pk y WMS...</p>
+            </div>
+          ) : data.missingPkFile ? (
+            <div className="p-12 text-center bg-white rounded-2xl border border-amber-200 shadow-2xs my-4">
+              <Layers className="w-12 h-12 text-amber-500 mx-auto mb-2 opacity-85" />
+              <h4 className="text-base font-bold text-slate-800">
+                Archivo {data.currentMonth || 'del mes actual'}_pk aún no disponible en OneDrive
+              </h4>
+              <p className="text-xs text-slate-600 mt-1.5 max-w-md mx-auto leading-relaxed">
+                Por regla operativa de cierre mensual, solo se muestran OVs del mes en curso (<span className="font-mono font-bold">{data.currentMonth}</span>). Sube <span className="font-mono font-bold text-slate-800">{data.currentMonth}_pk.xlsx</span> a la carpeta de OneDrive o cárgalo manualmente desde <span className="font-semibold">Subir CSV</span>.
+              </p>
             </div>
           ) : filteredOrders.length === 0 ? (
             <div className="p-12 text-center bg-white rounded-2xl border border-slate-200 shadow-2xs my-4">

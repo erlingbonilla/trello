@@ -157,9 +157,13 @@ async function startServer() {
     });
   });
 
+  const getElSalvadorMonthStr = () => {
+    const svNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/El_Salvador' }));
+    return `${svNow.getFullYear()}${String(svNow.getMonth() + 1).padStart(2, '0')}`;
+  };
+
   const computePkUnassigned = () => {
-    const now = new Date();
-    const currentMonthStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const currentMonthStr = getElSalvadorMonthStr();
 
     // Set of orders currently active on the board (not completed)
     const activeBoardOrders = new Set(
@@ -283,7 +287,8 @@ async function startServer() {
     const result = {
       success: true,
       currentMonth: cachedPkMonth || currentMonthStr,
-      fileName: cachedPkFileName || `${currentMonthStr}_pk`,
+      fileName: cachedPkFileName || '',
+      missingPkFile: !cachedPkFileName && cachedPkOrders.length === 0,
       totalPkOrders: cachedPkOrders.length,
       unassignedCount: unassignedOrders.length,
       unassignedOrders,
@@ -313,7 +318,7 @@ async function startServer() {
     if (Array.isArray(pkOrders)) {
       cachedPkOrders = pkOrders;
       cachedPkFileName = fileName || 'Manual_pk';
-      cachedPkMonth = month || `${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+      cachedPkMonth = month || getElSalvadorMonthStr();
     }
     if (Array.isArray(pkRecords)) {
       const pkMap = new Map<string, { fechaImp?: string; horaImp?: string }>();
@@ -813,13 +818,15 @@ async function startServer() {
 
   // Lightweight cached badge counts for navbar/subheader buttons
   app.get('/api/board/badges', (_req, res) => {
-    let pkCount = cachedPkUnassignedResult?.unassignedCount ?? 0;
+    let pkCount = cachedPkOrders.length === 0 ? 0 : (cachedPkUnassignedResult?.unassignedCount ?? 0);
     if (pkBadgeDirty && cachedSyncResult && cachedPkOrders.length > 0) {
       try {
         pkCount = computePkUnassigned().unassignedCount;
       } catch {
         pkCount = cachedPkUnassignedResult?.unassignedCount ?? 0;
       }
+    } else if (cachedPkOrders.length === 0) {
+      pkCount = 0;
     }
     return res.json({
       success: true,
