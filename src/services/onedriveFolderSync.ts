@@ -87,18 +87,17 @@ export async function resolveOneDriveFolderContext(
   const liFile = fileEntries.find(f => f.Name.toLowerCase().includes('_li') && f.Name.endsWith('.csv')) ||
     fileEntries.find(f => f.Name.toLowerCase().includes('_li'));
 
-  // _tr file (take latest if multiple, e.g. 202610_tr.xlsx over 202609_tr.xlsx)
+  // _tr files: sort newest first
   const trFiles = fileEntries
     .filter(f => f.Name.toLowerCase().includes('_tr') && (f.Name.endsWith('.xlsx') || f.Name.endsWith('.csv')))
     .sort((a, b) => b.Name.localeCompare(a.Name));
-  const trFile = trFiles[0];
 
   // Productividad file
   const prodFile = fileEntries.find(
     f => f.Name.toLowerCase().includes('productividad') && (f.Name.endsWith('.xlsx') || f.Name.endsWith('.csv'))
   );
 
-  // _pk file for current month (e.g. 202611_pk)
+  // _pk file for current month (e.g. 202611_pk or 202612_pk)
   const now = new Date();
   const currentYearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
   const pkFiles = fileEntries.filter(f => f.Name.toLowerCase().includes('_pk'));
@@ -108,12 +107,24 @@ export async function resolveOneDriveFolderContext(
     currentPkFile = pkFiles[0];
   }
 
+  const pkMonthMatch = currentPkFile?.Name.match(/(\d{6})/);
+  const pkMonthPrefix = pkMonthMatch ? pkMonthMatch[1] : currentYearMonth;
+
+  // Include top 2 newest _tr files AND any _tr file matching the selected _pk month
+  const trFilesToLoadMap = new Map<string, { Name: string; ServerRelativeUrl: string }>();
+  trFiles.slice(0, 2).forEach(f => trFilesToLoadMap.set(f.Name, f));
+  const matchingMonthTr = trFiles.find(f => f.Name.startsWith(pkMonthPrefix) || f.Name.includes(pkMonthPrefix));
+  if (matchingMonthTr) {
+    trFilesToLoadMap.set(matchingMonthTr.Name, matchingMonthTr);
+  }
+  const trFilesToLoad = Array.from(trFilesToLoadMap.values());
+
   let liRecords: LiOrderRecord[] = [];
   const transactions: TransactionRecord[] = [];
   let pkOrders: string[] = [];
   let pkRecords: PkOrderRecord[] = [];
   let pkFileName: string = '';
-  let pkMonth: string = currentYearMonth;
+  let pkMonth: string = pkMonthPrefix;
 
   // Helper to download file content via GetFileByServerRelativeUrl
   const downloadFile = async (serverRelUrl: string): Promise<ArrayBuffer> => {
@@ -224,8 +235,9 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
   }
 }
 
-  // 5. Download and parse _tr (historical transactions)
-  if (trFile) {
+  // 5. Download and parse _tr (historical transactions across current & previous month)
+  for (let fileIdx = 0; fileIdx < trFilesToLoad.length; fileIdx++) {
+    const trFile = trFilesToLoad[fileIdx];
     try {
       const buffer = await downloadFile(trFile.ServerRelativeUrl);
       const wb = XLSX.read(buffer, { type: 'buffer' });
@@ -245,7 +257,7 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
 
         if (sapRef || productCode) {
           transactions.push({
-            id: `tr_${Date.now()}_${idx}`,
+            id: `tr_${fileIdx}_${Date.now()}_${idx}`,
             source: '_tr',
             bodega: String(row['Bodega'] || '600').trim(),
             origenUbicacion: String(row['Ubicación Origen'] || row['Ubicacion Origen'] || row['Fuente ubicación'] || '').trim(),
@@ -269,7 +281,7 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
         }
       });
     } catch (err: any) {
-      console.error('Error procesando _tr file:', err);
+      console.error(`Error procesando _tr file (${trFile.Name}):`, err);
     }
   }
 
