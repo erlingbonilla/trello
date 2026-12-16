@@ -1,0 +1,381 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================
+    // Global Hardened Primitives
+    // =========================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'erling_bonilla@yahoo.com.mx';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function boardExists(boardId) {
+      return exists(/databases/$(database)/documents/boards/$(boardId));
+    }
+
+    function isBoardMember(boardId) {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/boards/$(boardId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/boards/$(boardId)/members/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringListBounded(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 120));
+    }
+
+    function isMapListBounded(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // =========================
+    // Entity Validation Blueprints
+    // =========================
+    function isValidBoardAdmin(data) {
+      return data.keys().hasAll(['uid', 'label', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'label', 'active', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isStringBounded(data.label, 1, 120) &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBoard(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'clearEpoch', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'ownerId', 'clearEpoch', 'createdAt', 'updatedAt']) &&
+        isStringBounded(data.name, 1, 120) &&
+        isValidId(data.ownerId) &&
+        (data.clearEpoch is int || data.clearEpoch is float) &&
+        data.clearEpoch >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBoardMember(data, boardId, memberUid) {
+      return data.keys().hasAll(['uid', 'boardId', 'role', 'displayName', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'boardId', 'role', 'displayName', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.boardId == boardId &&
+        data.role in ['master', 'asignador', 'pickeador', 'despacho'] &&
+        isStringBounded(data.displayName, 1, 120) &&
+        data.active is bool &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBoardCard(data, boardId, cardId) {
+      return data.keys().hasAll([
+          'id', 'boardId', 'ownerId', 'type', 'orderNumber', 'client',
+          'assignedPickerIds', 'labels', 'items', 'clientCreatedAt',
+          'clientUpdatedAt', 'isMulti', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'boardId', 'ownerId', 'type', 'orderNumber', 'po', 'client',
+          'assignedPickerIds', 'labels', 'items', 'clientCreatedAt',
+          'clientUpdatedAt', 'isMulti', 'status', 'orderIndex', 'fechaImp',
+          'horaImp', 'isManualTr', 'note', 'expectedLines', 'pickedUniqueCount',
+          'dispatchedUniqueCount', 'wmsPickerNames', 'createdBy', 'assignedAt',
+          'wmsFirstPickAt', 'pickedCompletedAt', 'completedAt',
+          'manualStatusLock', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == cardId &&
+        isValidId(data.id) &&
+        data.boardId == boardId &&
+        isValidId(data.ownerId) &&
+        data.type in ['OV', 'TR', 'OF'] &&
+        isStringBounded(data.orderNumber, 9, 9) &&
+        data.orderNumber.matches('^[0-9]{9}$') &&
+        isStringBounded(data.client, 1, 200) &&
+        isStringListBounded(data.assignedPickerIds, 15) &&
+        isStringListBounded(data.labels, 15) &&
+        isMapListBounded(data.items, 150) &&
+        isStringBounded(data.clientCreatedAt, 1, 40) &&
+        isStringBounded(data.clientUpdatedAt, 1, 40) &&
+        data.isMulti is bool &&
+        data.status in ['picking', 'despacho', 'completed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('po' in data) || isStringBounded(data.po, 0, 40)) &&
+        (!('orderIndex' in data) || ((data.orderIndex is int || data.orderIndex is float) && data.orderIndex >= 0 && data.orderIndex <= 10000)) &&
+        (!('fechaImp' in data) || isStringBounded(data.fechaImp, 0, 32)) &&
+        (!('horaImp' in data) || isStringBounded(data.horaImp, 0, 32)) &&
+        (!('isManualTr' in data) || data.isManualTr is bool) &&
+        (!('note' in data) || isStringBounded(data.note, 0, 240)) &&
+        (!('expectedLines' in data) || ((data.expectedLines is int || data.expectedLines is float) && data.expectedLines >= 1 && data.expectedLines <= 5000)) &&
+        (!('pickedUniqueCount' in data) || ((data.pickedUniqueCount is int || data.pickedUniqueCount is float) && data.pickedUniqueCount >= 0 && data.pickedUniqueCount <= 5000)) &&
+        (!('dispatchedUniqueCount' in data) || ((data.dispatchedUniqueCount is int || data.dispatchedUniqueCount is float) && data.dispatchedUniqueCount >= 0 && data.dispatchedUniqueCount <= 5000)) &&
+        (!('wmsPickerNames' in data) || isStringListBounded(data.wmsPickerNames, 20)) &&
+        (!('createdBy' in data) || isStringBounded(data.createdBy, 0, 120)) &&
+        (!('assignedAt' in data) || isStringBounded(data.assignedAt, 0, 40)) &&
+        (!('wmsFirstPickAt' in data) || isStringBounded(data.wmsFirstPickAt, 0, 40)) &&
+        (!('pickedCompletedAt' in data) || isStringBounded(data.pickedCompletedAt, 0, 40)) &&
+        (!('completedAt' in data) || isStringBounded(data.completedAt, 0, 40)) &&
+        (!('manualStatusLock' in data) || data.manualStatusLock in ['despacho', 'completed']);
+    }
+
+    function isValidUnassignedTr(data, boardId, trId) {
+      return data.keys().hasAll([
+          'id', 'boardId', 'ownerId', 'orderNumber', 'note',
+          'labels', 'createdBy', 'clientCreatedAt', 'clientUpdatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'boardId', 'ownerId', 'orderNumber', 'note', 'expectedLines',
+          'labels', 'createdBy', 'clientCreatedAt', 'clientUpdatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == trId &&
+        isValidId(data.id) &&
+        data.boardId == boardId &&
+        isValidId(data.ownerId) &&
+        isStringBounded(data.orderNumber, 9, 9) &&
+        data.orderNumber.matches('^[0-9]{9}$') &&
+        isStringBounded(data.note, 1, 240) &&
+        (!('expectedLines' in data) || ((data.expectedLines is int || data.expectedLines is float) && data.expectedLines >= 1 && data.expectedLines <= 5000)) &&
+        isStringListBounded(data.labels, 15) &&
+        isStringBounded(data.createdBy, 1, 120) &&
+        isStringBounded(data.clientCreatedAt, 1, 40) &&
+        isStringBounded(data.clientUpdatedAt, 1, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBoardConfig(data, boardId) {
+      return data.keys().hasAll(['boardId', 'ownerId', 'labels', 'roster', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['boardId', 'ownerId', 'labels', 'roster', 'createdAt', 'updatedAt']) &&
+        data.boardId == boardId &&
+        isValidId(data.ownerId) &&
+        isMapListBounded(data.labels, 50) &&
+        isMapListBounded(data.roster, 50) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUserCredentials(data, boardId) {
+      return data.keys().hasAll(['boardId', 'ownerId', 'pins', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['boardId', 'ownerId', 'pins', 'createdAt', 'updatedAt']) &&
+        data.boardId == boardId &&
+        isValidId(data.ownerId) &&
+        data.pins is map &&
+        data.pins.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================
+    // Collections & Security Rules
+    // =========================
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin() && existing().active is bool;
+      allow create: if isAdmin() && isValidId(adminUid) && isValidBoardAdmin(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminUid) && isValidBoardAdmin(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'active']);
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /boards/{boardId} {
+      allow get: if isVerifiedUser() && isValidId(boardId) && isBoardMember(boardId);
+      allow list: if isAdmin() && existing().ownerId is string;
+      allow create: if isVerifiedUser() && isValidId(boardId) && isValidBoard(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(boardId) && isValidBoard(incoming()) &&
+        isAdmin() &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'clearEpoch', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(boardId);
+
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser() && isValidId(boardId) && isValidId(memberUid) &&
+          (request.auth.uid == memberUid || isAdmin());
+        allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+        allow create: if isVerifiedUser() && isValidId(boardId) && isValidId(memberUid) &&
+          isValidBoardMember(incoming(), boardId, memberUid) &&
+          boardExists(boardId) &&
+          isAdmin() &&
+          incoming().addedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(boardId) && isValidId(memberUid) &&
+          isValidBoardMember(incoming(), boardId, memberUid) &&
+          isAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().boardId == existing().boardId &&
+          incoming().addedBy == existing().addedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'active', 'updatedAt']);
+        allow delete: if isAdmin() && isValidId(boardId) && isValidId(memberUid);
+      }
+
+      match /cards/{cardId} {
+        allow get: if isVerifiedUser() && isValidId(boardId) && isValidId(cardId) && isBoardMember(boardId);
+        allow list: if isVerifiedUser() && isBoardMember(boardId) && existing().boardId == boardId;
+        allow create: if isVerifiedUser() && isValidId(boardId) && isValidId(cardId) &&
+          isValidBoardCard(incoming(), boardId, cardId) &&
+          boardExists(boardId) &&
+          isBoardMember(boardId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(boardId) && isValidId(cardId) &&
+          isValidBoardCard(incoming(), boardId, cardId) &&
+          isBoardMember(boardId) &&
+          incoming().id == existing().id &&
+          incoming().boardId == existing().boardId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().clientCreatedAt == existing().clientCreatedAt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (existing().status != 'completed' || isAdmin()) &&
+          (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'po', 'client', 'assignedPickerIds', 'labels', 'items',
+              'clientUpdatedAt', 'isMulti', 'status', 'orderIndex', 'fechaImp',
+              'horaImp', 'isManualTr', 'note', 'expectedLines',
+              'pickedUniqueCount', 'dispatchedUniqueCount', 'wmsPickerNames',
+              'assignedAt', 'wmsFirstPickAt', 'pickedCompletedAt',
+              'completedAt', 'manualStatusLock', 'updatedAt'
+            ])) ||
+            // Action: Assign, label, reorder, or edit TR metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedPickerIds', 'labels', 'orderIndex', 'note', 'client',
+              'expectedLines', 'assignedAt', 'isManualTr', 'manualStatusLock',
+              'status', 'pickedCompletedAt', 'clientUpdatedAt', 'updatedAt'
+            ]) ||
+            // Action: Sync WMS progress, items, and stage milestones
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'po', 'fechaImp', 'horaImp', 'items', 'isMulti',
+              'pickedUniqueCount', 'dispatchedUniqueCount', 'wmsPickerNames',
+              'wmsFirstPickAt', 'pickedCompletedAt', 'completedAt', 'status',
+              'manualStatusLock', 'clientUpdatedAt', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedUser() && isValidId(boardId) && isValidId(cardId) && isBoardMember(boardId);
+      }
+
+      match /unassigned_trs/{trId} {
+        allow get: if isVerifiedUser() && isValidId(boardId) && isValidId(trId) && isBoardMember(boardId);
+        allow list: if isVerifiedUser() && isBoardMember(boardId) && existing().boardId == boardId;
+        allow create: if isVerifiedUser() && isValidId(boardId) && isValidId(trId) &&
+          isValidUnassignedTr(incoming(), boardId, trId) &&
+          boardExists(boardId) &&
+          isBoardMember(boardId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(boardId) && isValidId(trId) &&
+          isValidUnassignedTr(incoming(), boardId, trId) &&
+          isBoardMember(boardId) &&
+          incoming().id == existing().id &&
+          incoming().boardId == existing().boardId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().clientCreatedAt == existing().clientCreatedAt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'note', 'expectedLines', 'labels', 'clientUpdatedAt', 'updatedAt'
+            ])) ||
+            // Action: Update queued TR note, expectedLines, or labels
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'note', 'expectedLines', 'labels', 'clientUpdatedAt', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedUser() && isValidId(boardId) && isValidId(trId) && isBoardMember(boardId);
+      }
+
+      match /settings/{configId} {
+        allow get: if isVerifiedUser() && isValidId(boardId) && isValidId(configId) && isBoardMember(boardId);
+        allow list: if isAdmin() && existing().boardId == boardId;
+        allow create: if isVerifiedUser() && isValidId(boardId) && isValidId(configId) &&
+          isValidBoardConfig(incoming(), boardId) &&
+          boardExists(boardId) &&
+          isBoardMember(boardId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(boardId) && isValidId(configId) &&
+          isValidBoardConfig(incoming(), boardId) &&
+          isBoardMember(boardId) &&
+          incoming().boardId == existing().boardId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['labels', 'roster', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['labels', 'roster', 'updatedAt'])
+          );
+        allow delete: if isAdmin() && isValidId(boardId) && isValidId(configId);
+      }
+
+      match /admin_secrets/{secretId} {
+        allow get: if isAdmin() && isValidId(boardId) && isValidId(secretId);
+        allow list: if isAdmin() && existing().boardId == boardId;
+        allow create: if isAdmin() && isValidId(boardId) && isValidId(secretId) &&
+          isValidAdminUserCredentials(incoming(), boardId) &&
+          boardExists(boardId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isAdmin() && isValidId(boardId) && isValidId(secretId) &&
+          isValidAdminUserCredentials(incoming(), boardId) &&
+          incoming().boardId == existing().boardId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pins', 'updatedAt']);
+        allow delete: if isAdmin() && isValidId(boardId) && isValidId(secretId);
+      }
+    }
+  }
+}

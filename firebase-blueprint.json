@@ -1,0 +1,189 @@
+{
+  "entities": {
+    "BoardAdmin": {
+      "title": "BoardAdmin",
+      "description": "Explicitly authorized Firebase administrators for the logistics board.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "active", "createdAt"]
+    },
+    "Board": {
+      "title": "Board",
+      "description": "Root board workspace metadata and clearEpoch counter to prevent stale card resurrection.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clearEpoch": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerId", "clearEpoch", "createdAt", "updatedAt"]
+    },
+    "BoardMember": {
+      "title": "BoardMember",
+      "description": "Master Gate membership record without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["master", "asignador", "pickeador", "despacho"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "boardId", "role", "displayName", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "BoardCard": {
+      "title": "BoardCard",
+      "description": "Active picking/dispatch card (OV, TR, OF) or recent TR executive history record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["OV", "TR", "OF"] },
+        "orderNumber": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^[0-9]{9}$" },
+        "po": { "type": "string", "maxLength": 40 },
+        "client": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "assignedPickerIds": { "type": "array", "description": "Up to 15 picker IDs" },
+        "labels": { "type": "array", "description": "Up to 15 label IDs" },
+        "items": { "type": "array", "description": "Up to 150 compact line items" },
+        "clientCreatedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientUpdatedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "isMulti": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["picking", "despacho", "completed"] },
+        "orderIndex": { "type": "number" },
+        "fechaImp": { "type": "string", "maxLength": 32 },
+        "horaImp": { "type": "string", "maxLength": 32 },
+        "isManualTr": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 240 },
+        "expectedLines": { "type": "number" },
+        "pickedUniqueCount": { "type": "number" },
+        "dispatchedUniqueCount": { "type": "number" },
+        "wmsPickerNames": { "type": "array", "description": "Up to 20 picker names" },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "assignedAt": { "type": "string", "maxLength": 40 },
+        "wmsFirstPickAt": { "type": "string", "maxLength": 40 },
+        "pickedCompletedAt": { "type": "string", "maxLength": 40 },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "manualStatusLock": { "type": "string", "enum": ["despacho", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "boardId",
+        "ownerId",
+        "type",
+        "orderNumber",
+        "client",
+        "assignedPickerIds",
+        "labels",
+        "items",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "isMulti",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UnassignedTr": {
+      "title": "UnassignedTr",
+      "description": "Manual transfer TR awaiting picker assignment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^[0-9]{9}$" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expectedLines": { "type": "number" },
+        "labels": { "type": "array", "description": "Up to 15 label IDs" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientCreatedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientUpdatedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "boardId",
+        "ownerId",
+        "orderNumber",
+        "note",
+        "labels",
+        "createdBy",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BoardConfig": {
+      "title": "BoardConfig",
+      "description": "Non-PII operational labels and user roster configuration for the board.",
+      "type": "object",
+      "properties": {
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "labels": { "type": "array", "description": "Up to 50 custom label definitions" },
+        "roster": { "type": "array", "description": "Up to 50 non-PII user roster entries" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["boardId", "ownerId", "labels", "roster", "createdAt", "updatedAt"]
+    },
+    "AdminUserCredentials": {
+      "title": "AdminUserCredentials",
+      "description": "Admin-isolated custom user PINs/passwords so non-admins cannot read any credential data.",
+      "type": "object",
+      "properties": {
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pins": { "type": "object", "description": "Map of userId -> pin string, admin-only" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["boardId", "ownerId", "pins", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/BoardAdmin" },
+      "description": "Admin registry gated strictly to administrators."
+    },
+    "/boards/{boardId}": {
+      "schema": { "$ref": "#/entities/Board" },
+      "description": "Board root document storing workspace metadata and clearEpoch."
+    },
+    "/boards/{boardId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/BoardMember" },
+      "description": "Master Gate membership list per board (PII-free)."
+    },
+    "/boards/{boardId}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/BoardCard" },
+      "description": "Active picking/despacho cards and recent TR history records."
+    },
+    "/boards/{boardId}/unassigned_trs/{trId}": {
+      "schema": { "$ref": "#/entities/UnassignedTr" },
+      "description": "Queue of manual TRs pending picker assignment."
+    },
+    "/boards/{boardId}/settings/{configId}": {
+      "schema": { "$ref": "#/entities/BoardConfig" },
+      "description": "Non-PII board configuration (labels and roster)."
+    },
+    "/boards/{boardId}/admin_secrets/{secretId}": {
+      "schema": { "$ref": "#/entities/AdminUserCredentials" },
+      "description": "Strictly admin-only credential storage isolated from members."
+    }
+  }
+}

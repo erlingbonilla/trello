@@ -451,6 +451,8 @@ async function startServer() {
   let sharedCards: any[] = [];
   let sharedAudits: any[] = [];
   let unassignedTrs: any[] = [];
+  let hasHydratedFromCloud = false;
+  let dynamicServerUsers: any[] = [];
 
   const loadBoardFromDisk = () => {
     try {
@@ -746,7 +748,62 @@ async function startServer() {
 
   app.get('/api/board/state', (_req, res) => {
     reconcileCardsWithOneDrive();
-    return res.json({ success: true, cards: sharedCards, audits: sharedAudits });
+    return res.json({
+      success: true,
+      cards: sharedCards,
+      audits: sharedAudits,
+      unassignedTrs,
+      hydratedFromCloud: hasHydratedFromCloud,
+    });
+  });
+
+  app.post('/api/board/hydrate', (req, res) => {
+    const incomingCards: any[] = Array.isArray(req.body?.cards) ? req.body.cards : [];
+    const incomingTrs: any[] = Array.isArray(req.body?.unassignedTrs) ? req.body.unassignedTrs : [];
+    const incomingUsers: any[] = Array.isArray(req.body?.customUsers) ? req.body.customUsers : [];
+
+    if (incomingUsers.length > 0) {
+      dynamicServerUsers = incomingUsers;
+    }
+
+    let restoredFromCloud = false;
+    if (sharedCards.length === 0 && unassignedTrs.length === 0 && !hasHydratedFromCloud) {
+      if (incomingCards.length > 0) {
+        sharedCards = incomingCards;
+        restoredFromCloud = true;
+      }
+      if (incomingTrs.length > 0) {
+        unassignedTrs = incomingTrs;
+        restoredFromCloud = true;
+      }
+    } else if (incomingCards.length > 0) {
+      // Server already has live state: only append completed TR history missing from RAM
+      const existingKeys = new Set(
+        sharedCards.map((c: any) => `${c.type}_${String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0')}`)
+      );
+      incomingCards.forEach((c: any) => {
+        if (c.type === 'TR' && c.status === 'completed') {
+          const key = `TR_${String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0')}`;
+          if (!existingKeys.has(key)) {
+            sharedCards.push(c);
+            existingKeys.add(key);
+            restoredFromCloud = true;
+          }
+        }
+      });
+    }
+
+    hasHydratedFromCloud = true;
+    reconcileCardsWithOneDrive();
+    pkBadgeDirty = true;
+    saveBoardToDisk();
+
+    return res.json({
+      success: true,
+      restoredFromCloud,
+      cards: sharedCards,
+      unassignedTrs,
+    });
   });
 
   // Lightweight cached badge counts for navbar/subheader buttons
@@ -777,18 +834,30 @@ async function startServer() {
     if (Array.isArray(req.body?.audits)) {
       sharedAudits = req.body.audits;
     }
+    hasHydratedFromCloud = true;
     reconcileCardsWithOneDrive();
     pkBadgeDirty = true;
     saveBoardToDisk();
-    return res.json({ success: true, cards: sharedCards, audits: sharedAudits });
+    return res.json({ success: true, cards: sharedCards, audits: sharedAudits, unassignedTrs });
   });
 
   app.post('/api/board/clear', (_req, res) => {
     sharedCards = [];
     sharedAudits = [];
+    hasHydratedFromCloud = true;
     pkBadgeDirty = true;
     saveBoardToDisk();
     return res.json({ success: true, message: 'Tablero vaciado con éxito en el servidor.' });
+  });
+
+  app.delete('/api/board/card/:cardId', (req, res) => {
+    const before = sharedCards.length;
+    sharedCards = sharedCards.filter((c: any) => c.id !== req.params.cardId);
+    if (sharedCards.length !== before) {
+      pkBadgeDirty = true;
+      saveBoardToDisk();
+    }
+    return res.json({ success: true, totalBoardCards: sharedCards.length, cards: sharedCards });
   });
 
   // =========================
@@ -1088,7 +1157,8 @@ async function startServer() {
   // Export active board cards (strictly Numero, Tipo, Pickeador)
   app.get('/api/board/export', (req, res) => {
     const format = String(req.query.format || 'xlsx').toLowerCase();
-    const userMap = new Map(INITIAL_USERS.map((u, idx) => [u.id, { name: u.name, order: idx }]));
+    const combinedUsers = dynamicServerUsers.length > 0 ? dynamicServerUsers : INITIAL_USERS;
+    const userMap = new Map(combinedUsers.map((u: any, idx: number) => [u.id, { name: u.name, order: idx }]));
 
     const rawRows: Array<{
       pickerOrder: number;
@@ -1158,9 +1228,10 @@ async function startServer() {
   app.post('/api/board/bulk-import', async (req, res) => {
     try {
       const items: Array<{ orderNumber: string; type: string; username: string }> = req.body?.items || [];
-      const clientUsers: Array<{ id: string; username?: string; name?: string }> = Array.isArray(req.body?.users)
-        ? req.body.users
-        : [];
+      const clientUsers: Array<{ id: string; username?: string; name?: string }> =
+        Array.isArray(req.body?.users) && req.body.users.length > 0
+          ? req.body.users
+          : dynamicServerUsers;
       if (!Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ success: false, message: 'No se recibieron filas válidas para importar.' });
       }

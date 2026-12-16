@@ -7,6 +7,7 @@ import {
   LiOrderRecord,
   Role,
   TransactionRecord,
+  UnassignedTrItem,
   User,
 } from '../types';
 import { INITIAL_BODEGAS, isSTLocation, getBodegaLocation } from '../data/bodegasCatalog';
@@ -15,6 +16,11 @@ import { INITIAL_USERS } from '../data/initialUsers';
 import { INITIAL_SEEDED_CARDS } from '../data/initialSeededCards';
 import { INITIAL_CARD_LABELS } from '../data/labels';
 import { normalizeProductCode, normalizeOrderNumber } from '../utils/productUtils';
+import {
+  clearCloudBoard,
+  deleteCloudCard,
+  syncAppConfigToFirestore,
+} from './firebaseSync';
 
 const STORAGE_KEYS = {
   USERS: 'app_trello_users_v3',
@@ -89,9 +95,9 @@ export function initStorage() {
       safeSetStorage('app_trello_users_csv_v1', 'true');
     } else {
       const parsed: User[] = JSON.parse(rawUsers);
-      // Filter out any user NOT in the CSV list
-      const filtered = parsed.filter(u => validUsernames.has(u.username.toLowerCase()));
-      // Ensure all 12 are present with proper passwords and roles
+      // Preserve custom-created users alongside official CSV users
+      const filtered = parsed.filter(u => u && u.id && u.username);
+      // Ensure all 12 built-ins are present with proper passwords and roles
       INITIAL_USERS.forEach(initUser => {
         const idx = filtered.findIndex(u => u.username.toLowerCase() === initUser.username.toLowerCase());
         if (idx === -1) {
@@ -108,14 +114,16 @@ export function initStorage() {
     safeSetStorage(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
   }
 
-  // Ensure current user is valid
+  // Ensure current user is valid against stored users
   try {
+    const allStoredUsers: User[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
+    const allUsernames = new Set(allStoredUsers.map(u => String(u.username || '').toLowerCase()));
     const current = JSON.parse(localStorage.getItem(STORAGE_KEYS.CURRENT_USER) || 'null');
-    if (!current || !validUsernames.has((current.username || '').toLowerCase())) {
+    if (!current || !allUsernames.has((current.username || '').toLowerCase())) {
       safeSetStorage(STORAGE_KEYS.CURRENT_USER, JSON.stringify(INITIAL_USERS[0])); // Erling (Master)
     }
     const auth = JSON.parse(localStorage.getItem(STORAGE_KEYS.AUTH_USER) || 'null');
-    if (auth && !validUsernames.has((auth.username || '').toLowerCase())) {
+    if (auth && !allUsernames.has((auth.username || '').toLowerCase())) {
       localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
     }
   } catch {
@@ -184,6 +192,7 @@ export function getStoredLabels(): import('../types').CardLabel[] {
 
 export function saveStoredLabels(labels: import('../types').CardLabel[]) {
   safeSetStorage(STORAGE_KEYS.LABELS, JSON.stringify(labels));
+  syncAppConfigToFirestore(labels, getUsers()).catch(() => {});
 }
 
 export function updateLabelDefinition(id: string, updated: Partial<import('../types').CardLabel>): boolean {
@@ -230,6 +239,7 @@ export function getUsers(): User[] {
 
 export function saveUsers(users: User[]) {
   localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+  syncAppConfigToFirestore(getStoredLabels(), users).catch(() => {});
 }
 
 export function getCurrentUser(): User {
@@ -377,7 +387,12 @@ export function saveCards(cards: Card[]) {
   }
 }
 
-export async function pullBoardStateFromServer(): Promise<{ cards: Card[]; audits: CompletedOrderAudit[] } | null> {
+export async function pullBoardStateFromServer(): Promise<{
+  cards: Card[];
+  audits: CompletedOrderAudit[];
+  unassignedTrs?: UnassignedTrItem[];
+  hydratedFromCloud?: boolean;
+} | null> {
   try {
     const res = await fetch('/api/board/state');
     if (!res.ok) return null;
@@ -387,7 +402,12 @@ export async function pullBoardStateFromServer(): Promise<{ cards: Card[]; audit
       if (Array.isArray(data.audits)) {
         safeSetStorage(STORAGE_KEYS.COMPLETED_AUDITS, JSON.stringify(data.audits));
       }
-      return { cards: data.cards, audits: data.audits || [] };
+      return {
+        cards: data.cards,
+        audits: data.audits || [],
+        unassignedTrs: Array.isArray(data.unassignedTrs) ? data.unassignedTrs : [],
+        hydratedFromCloud: Boolean(data.hydratedFromCloud),
+      };
     }
   } catch {
     //
@@ -398,7 +418,13 @@ export async function pullBoardStateFromServer(): Promise<{ cards: Card[]; audit
 export function deleteCard(cardId: string): boolean {
   const cards = getCards();
   const filtered = cards.filter(c => c.id !== cardId);
-  saveCards(filtered);
+  safeSetStorage(STORAGE_KEYS.CARDS, JSON.stringify(filtered));
+  try {
+    fetch(`/api/board/card/${encodeURIComponent(cardId)}`, { method: 'DELETE' }).catch(() => {});
+  } catch {
+    //
+  }
+  deleteCloudCard(cardId).catch(() => {});
   return true;
 }
 
@@ -409,6 +435,7 @@ export function clearAllCards(): boolean {
   } catch {
     //
   }
+  clearCloudBoard().catch(() => {});
   return true;
 }
 

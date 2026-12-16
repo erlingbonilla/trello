@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Card, CardItem, CardType, Role, User } from './types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Card, CardItem, CardType, Role, UnassignedTrItem, User } from './types';
 import {
   getCards,
   getCurrentUser,
@@ -16,8 +16,23 @@ import {
   syncCardsWithTransactions,
   pullBoardStateFromServer,
   clearAllCards,
+  safeSetStorage,
 } from './services/dataStorage';
 import { isWithinSyncSchedule } from './utils/syncSchedule';
+import {
+  auth,
+  logOutFirebase,
+  onAuthStateChanged,
+  signInWithGoogle,
+  type FirebaseUser,
+} from './firebase';
+import {
+  loadCloudBoardOnce,
+  resetCloudSyncSession,
+  scheduleFirestoreSync,
+  syncAppConfigToFirestore,
+  syncDiffToFirestore,
+} from './services/firebaseSync';
 import { Navbar } from './components/Navbar';
 import { BoardColumn } from './components/BoardColumn';
 import { CreateCardModal } from './components/CreateCardModal';
@@ -56,13 +71,114 @@ export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState<User | null>(() => getAuthenticatedUser());
   const [currentUser, setCurrentUserState] = useState<User>(() => getCurrentUser());
   const [cards, setCards] = useState<Card[]>(() => getCards());
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
 
-  // Real-time multi-device sync (polls server every 3.5s and on window focus for instant phone updates without F5)
+  const cloudHydratedRef = useRef(false);
+  const unassignedTrsRef = useRef<UnassignedTrItem[]>([]);
+  const currentUserRef = useRef<User>(currentUser);
+  currentUserRef.current = currentUser;
+
+  // Firebase Auth subscription & one-time cold-start hydration
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async fbUser => {
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+
+      if (!fbUser || !fbUser.emailVerified) {
+        cloudHydratedRef.current = false;
+        resetCloudSyncSession();
+        return;
+      }
+
+      try {
+        const cloudState = await loadCloudBoardOnce(fbUser);
+        if (!cloudState) return;
+
+        // Restore custom labels & custom users if present in Firestore
+        if (Array.isArray(cloudState.labels) && cloudState.labels.length > 0) {
+          safeSetStorage('app_trello_labels_v3', JSON.stringify(cloudState.labels));
+        }
+
+        let mergedUsers = getUsers();
+        if (Array.isArray(cloudState.users) && cloudState.users.length > 0) {
+          const existingMap = new Map(mergedUsers.map(u => [u.id, u]));
+          cloudState.users.forEach(cu => {
+            const existing = existingMap.get(cu.id);
+            if (!existing) {
+              mergedUsers.push(cu);
+            } else {
+              existingMap.set(cu.id, {
+                ...existing,
+                name: cu.name,
+                username: cu.username,
+                role: cu.role,
+                active: cu.active,
+                avatarColor: cu.avatarColor || existing.avatarColor,
+                password: cu.password || existing.password,
+              });
+            }
+          });
+          mergedUsers = Array.from(new Map(mergedUsers.map(u => [u.id, u])).values());
+          safeSetStorage('app_trello_users_v3', JSON.stringify(mergedUsers));
+          setUsers(mergedUsers);
+        }
+
+        // Hydrate Express server RAM if Render cold-started empty
+        const hydrateRes = await fetch('/api/board/hydrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cards: cloudState.cards,
+            unassignedTrs: cloudState.unassignedTrs,
+            customUsers: mergedUsers,
+          }),
+        });
+        const hydratedData = hydrateRes.ok ? await hydrateRes.json() : null;
+
+        cloudHydratedRef.current = true;
+
+        const finalCards: Card[] = Array.isArray(hydratedData?.cards)
+          ? hydratedData.cards
+          : cloudState.cards;
+        const finalTrs: UnassignedTrItem[] = Array.isArray(hydratedData?.unassignedTrs)
+          ? hydratedData.unassignedTrs
+          : cloudState.unassignedTrs;
+
+        unassignedTrsRef.current = finalTrs;
+        safeSetStorage('app_trello_cards_v3', JSON.stringify(finalCards));
+        setCards(finalCards);
+        refreshBadges();
+
+        // Sync any server-side changes back to Firestore (dirty-diff: 0 writes if identical)
+        if (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador') {
+          await syncDiffToFirestore(finalCards, finalTrs);
+          await syncAppConfigToFirestore(getStoredLabels(), mergedUsers);
+        }
+      } catch (err) {
+        console.warn('Error hydrating board from Firebase:', err);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  // Multi-device poll against Express RAM (0 Firestore reads; writes ONLY on real delta)
   useEffect(() => {
     const syncState = () => {
       pullBoardStateFromServer().then(res => {
         if (res && res.cards) {
+          const nextTrs = res.unassignedTrs || [];
+          unassignedTrsRef.current = nextTrs;
           setCards(res.cards);
+          if (
+            authReady &&
+            firebaseUser?.emailVerified &&
+            cloudHydratedRef.current &&
+            (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
+          ) {
+            scheduleFirestoreSync(res.cards, nextTrs);
+          }
         }
       });
     };
@@ -74,7 +190,7 @@ export default function App() {
       clearInterval(interval);
       window.removeEventListener('focus', syncState);
     };
-  }, []);
+  }, [authReady, firebaseUser]);
 
   // Live timer interval to update elapsed time every 30s
   const [, setTick] = useState(0);
@@ -90,6 +206,7 @@ export default function App() {
     const syncWithServer = () => {
       pullBoardStateFromServer().then(res => {
         if (res && res.cards) {
+          unassignedTrsRef.current = res.unassignedTrs || [];
           setCards(res.cards);
         }
       });
@@ -187,11 +304,20 @@ export default function App() {
   const [typeFilter, setTypeFilter] = useState<'ALL' | CardType>('ALL');
   const [labelFilter, setLabelFilter] = useState<string>('ALL');
 
-  // Reload data from localStorage & refresh cached badges
+  // Reload data from localStorage, refresh cached badges & schedule delta sync
   const refreshData = () => {
-    setCards(getCards());
+    const latestCards = getCards();
+    setCards(latestCards);
     setUsers(getUsers());
     refreshBadges();
+    if (
+      authReady &&
+      firebaseUser?.emailVerified &&
+      cloudHydratedRef.current &&
+      (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
+    ) {
+      scheduleFirestoreSync(latestCards, unassignedTrsRef.current);
+    }
   };
 
   // Login handler
@@ -407,6 +533,17 @@ export default function App() {
         onOpenUserManagement={() => setUserMgmtOpen(true)}
         onOpenManageLabels={() => setManageLabelsOpen(true)}
         onOpenBulkImport={() => setBulkImportOpen(true)}
+        firebaseEmail={firebaseUser?.email || null}
+        onFirebaseSignIn={() => {
+          signInWithGoogle().catch(err => {
+            console.warn('Google sign-in cancelled or failed:', err);
+          });
+        }}
+        onFirebaseSignOut={() => {
+          if (confirm(`¿Desconectar el respaldo en nube de ${firebaseUser?.email || 'Google'}?`)) {
+            logOutFirebase().catch(() => {});
+          }
+        }}
       />
 
       {/* Main Board Subheader: Title, Filters & Stats */}
@@ -799,7 +936,19 @@ export default function App() {
         allUsers={users}
         onDataChanged={() => {
           pullBoardStateFromServer().then(res => {
-            if (res && res.cards) setCards(res.cards);
+            if (res && res.cards) {
+              const nextTrs = res.unassignedTrs || [];
+              unassignedTrsRef.current = nextTrs;
+              setCards(res.cards);
+              if (
+                authReady &&
+                firebaseUser?.emailVerified &&
+                cloudHydratedRef.current &&
+                (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
+              ) {
+                scheduleFirestoreSync(res.cards, nextTrs);
+              }
+            }
             refreshBadges();
           });
         }}

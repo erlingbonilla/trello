@@ -27,6 +27,9 @@ interface NavbarProps {
   onOpenDataSync: () => void;
   onOpenUserManagement: () => void;
   onOpenManageLabels?: () => void;
+  firebaseEmail?: string | null;
+  onFirebaseSignIn?: () => void;
+  onFirebaseSignOut?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -41,6 +44,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenDataSync,
   onOpenUserManagement,
   onOpenManageLabels,
+  firebaseEmail,
+  onFirebaseSignIn,
+  onFirebaseSignOut,
 }) => {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [oneDriveStatus, setOneDriveStatus] = useState<{ isSynced: boolean; liCount: number } | null>(null);
@@ -158,6 +164,38 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             )}
           </button>
+
+          {/* Firebase Cloud Persistence (Master / Asignador) */}
+          {canCreate && (onFirebaseSignIn || onFirebaseSignOut) && (
+            <button
+              onClick={() => {
+                if (firebaseEmail) {
+                  onFirebaseSignOut?.();
+                } else {
+                  onFirebaseSignIn?.();
+                }
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                firebaseEmail
+                  ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
+              }`}
+              title={
+                firebaseEmail
+                  ? `Respaldo Firebase conectado (${firebaseEmail}). Clic para desconectar.`
+                  : 'Conectar cuenta Google para guardar tarjetas y configuraciones en Firebase'
+              }
+            >
+              {firebaseEmail ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 text-amber-600" />
+              )}
+              <span className="hidden xl:inline">
+                {firebaseEmail ? 'Firebase OK' : 'Conectar Firebase'}
+              </span>
+            </button>
+          )}
 
           {/* User Management */}
           {canManageUsers && (
