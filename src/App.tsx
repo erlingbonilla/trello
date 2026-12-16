@@ -13,7 +13,6 @@ import {
   getStoredLabels,
   getAuthenticatedUser,
   logoutUser,
-  syncCardsWithTransactions,
   pullBoardStateFromServer,
   clearAllCards,
   safeSetStorage,
@@ -27,6 +26,7 @@ import {
   type FirebaseUser,
 } from './firebase';
 import {
+  getCloudSyncStats,
   loadCloudBoardOnce,
   resetCloudSyncSession,
   scheduleFirestoreSync,
@@ -48,20 +48,21 @@ import { LoginModal } from './components/LoginModal';
 import { BulkImportModal } from './components/BulkImportModal';
 import { PkPendingModal } from './components/PkPendingModal';
 import { TransfersModal } from './components/TransfersModal';
+import { FirebaseStatusModal } from './components/FirebaseStatusModal';
 import * as XLSX from 'xlsx';
 import { validateAndCreateCard, reorderCard, moveCardPosition } from './services/dataStorage';
 import { Search, RotateCcw, Layers, Upload, Trash2, PackageCheck, Download, ArrowRightLeft } from 'lucide-react';
 
 export default function App() {
-  // Initialization
+  // Initialization: only pull authoritative state from server (never push stale localStorage on mount)
   useEffect(() => {
     initStorage();
-    syncCardsWithTransactions();
     setCards(getCards());
 
     // Pull latest shared state from server on startup
     pullBoardStateFromServer().then(res => {
       if (res && res.cards) {
+        unassignedTrsRef.current = res.unassignedTrs || [];
         setCards(res.cards);
       }
     });
@@ -73,6 +74,10 @@ export default function App() {
   const [cards, setCards] = useState<Card[]>(() => getCards());
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [firebaseAuthorized, setFirebaseAuthorized] = useState(false);
+  const [firebaseModalOpen, setFirebaseModalOpen] = useState(false);
+  const [firebaseErrorCode, setFirebaseErrorCode] = useState<string | null>(null);
+  const [firebaseErrorMessage, setFirebaseErrorMessage] = useState<string | null>(null);
 
   const cloudHydratedRef = useRef(false);
   const unassignedTrsRef = useRef<UnassignedTrItem[]>([]);
@@ -85,15 +90,37 @@ export default function App() {
       setFirebaseUser(fbUser);
       setAuthReady(true);
 
-      if (!fbUser || !fbUser.emailVerified) {
+      if (!fbUser) {
         cloudHydratedRef.current = false;
+        setFirebaseAuthorized(false);
         resetCloudSyncSession();
+        return;
+      }
+
+      if (!fbUser.emailVerified) {
+        cloudHydratedRef.current = false;
+        setFirebaseAuthorized(false);
+        setFirebaseErrorCode('auth/email-not-verified');
+        setFirebaseErrorMessage(`La cuenta ${fbUser.email || ''} no tiene correo verificado en Google.`);
+        setFirebaseModalOpen(true);
         return;
       }
 
       try {
         const cloudState = await loadCloudBoardOnce(fbUser);
-        if (!cloudState) return;
+        if (!cloudState) {
+          cloudHydratedRef.current = false;
+          setFirebaseAuthorized(false);
+          const stats = getCloudSyncStats();
+          setFirebaseErrorCode('permission-denied');
+          setFirebaseErrorMessage(stats.error || 'Esta cuenta no está autorizada para escribir en el tablero.');
+          setFirebaseModalOpen(true);
+          return;
+        }
+
+        setFirebaseAuthorized(true);
+        setFirebaseErrorCode(null);
+        setFirebaseErrorMessage(null);
 
         // Restore custom labels & custom users if present in Firestore
         if (Array.isArray(cloudState.labels) && cloudState.labels.length > 0) {
@@ -155,13 +182,40 @@ export default function App() {
           await syncDiffToFirestore(finalCards, finalTrs);
           await syncAppConfigToFirestore(getStoredLabels(), mergedUsers);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.warn('Error hydrating board from Firebase:', err);
+        setFirebaseAuthorized(false);
+        setFirebaseErrorCode(err?.code || 'firestore-error');
+        setFirebaseErrorMessage(err?.message || 'No se pudo completar la conexión con Firebase.');
+        setFirebaseModalOpen(true);
       }
     });
 
     return () => unsub();
   }, []);
+
+  const handleFirebaseSignIn = async () => {
+    setFirebaseErrorCode(null);
+    setFirebaseErrorMessage(null);
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      let msg = err?.message || 'No se pudo iniciar sesión con Google.';
+      if (code === 'auth/unauthorized-domain') {
+        msg = `El dominio ${window.location.hostname} no está autorizado en Firebase Authentication.`;
+      } else if (code === 'auth/operation-not-allowed') {
+        msg = 'El inicio de sesión con Google está deshabilitado en Firebase Authentication.';
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'El navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes para este sitio.';
+      } else if (code === 'auth/popup-closed-by-user') {
+        msg = 'La ventana de Google se cerró antes de completar el inicio de sesión.';
+      }
+      setFirebaseErrorCode(code || 'auth/error');
+      setFirebaseErrorMessage(msg);
+      setFirebaseModalOpen(true);
+    }
+  };
 
   // Multi-device poll against Express RAM (0 Firestore reads; writes ONLY on real delta)
   useEffect(() => {
@@ -534,14 +588,12 @@ export default function App() {
         onOpenManageLabels={() => setManageLabelsOpen(true)}
         onOpenBulkImport={() => setBulkImportOpen(true)}
         firebaseEmail={firebaseUser?.email || null}
-        onFirebaseSignIn={() => {
-          signInWithGoogle().catch(err => {
-            console.warn('Google sign-in cancelled or failed:', err);
-          });
-        }}
-        onFirebaseSignOut={() => {
-          if (confirm(`¿Desconectar el respaldo en nube de ${firebaseUser?.email || 'Google'}?`)) {
-            logOutFirebase().catch(() => {});
+        firebaseAuthorized={firebaseAuthorized}
+        onFirebaseClick={() => {
+          if (!firebaseUser) {
+            handleFirebaseSignIn();
+          } else {
+            setFirebaseModalOpen(true);
           }
         }}
       />
@@ -953,6 +1005,29 @@ export default function App() {
           });
         }}
         onOpenCardDetail={card => setSelectedCardForDetail(card)}
+      />
+
+      <FirebaseStatusModal
+        isOpen={firebaseModalOpen}
+        onClose={() => setFirebaseModalOpen(false)}
+        firebaseEmail={firebaseUser?.email || null}
+        isAuthorized={firebaseAuthorized}
+        authErrorCode={firebaseErrorCode}
+        authErrorMessage={firebaseErrorMessage}
+        onSignIn={handleFirebaseSignIn}
+        onSignOut={async () => {
+          await logOutFirebase();
+          setFirebaseAuthorized(false);
+          setFirebaseErrorCode(null);
+          setFirebaseErrorMessage(null);
+        }}
+        onManualSync={async () => {
+          const res = await pullBoardStateFromServer();
+          const latestCards = res?.cards || cards;
+          const latestTrs = res?.unassignedTrs || unassignedTrsRef.current;
+          await syncDiffToFirestore(latestCards, latestTrs);
+          await syncAppConfigToFirestore(getStoredLabels(), getUsers());
+        }}
       />
     </div>
   );

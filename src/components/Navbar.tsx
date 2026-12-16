@@ -28,8 +28,8 @@ interface NavbarProps {
   onOpenUserManagement: () => void;
   onOpenManageLabels?: () => void;
   firebaseEmail?: string | null;
-  onFirebaseSignIn?: () => void;
-  onFirebaseSignOut?: () => void;
+  firebaseAuthorized?: boolean;
+  onFirebaseClick?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -45,8 +45,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenUserManagement,
   onOpenManageLabels,
   firebaseEmail,
-  onFirebaseSignIn,
-  onFirebaseSignOut,
+  firebaseAuthorized,
+  onFirebaseClick,
 }) => {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [oneDriveStatus, setOneDriveStatus] = useState<{ isSynced: boolean; liCount: number } | null>(null);
@@ -166,33 +166,27 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Firebase Cloud Persistence (Master / Asignador) */}
-          {canCreate && (onFirebaseSignIn || onFirebaseSignOut) && (
+          {canCreate && onFirebaseClick && (
             <button
-              onClick={() => {
-                if (firebaseEmail) {
-                  onFirebaseSignOut?.();
-                } else {
-                  onFirebaseSignIn?.();
-                }
-              }}
+              onClick={onFirebaseClick}
               className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                firebaseEmail
+                firebaseEmail && firebaseAuthorized
                   ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
                   : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
               }`}
               title={
-                firebaseEmail
-                  ? `Respaldo Firebase conectado (${firebaseEmail}). Clic para desconectar.`
+                firebaseEmail && firebaseAuthorized
+                  ? `Firebase conectado (${firebaseEmail}). Clic para ver estado o sincronizar.`
                   : 'Conectar cuenta Google para guardar tarjetas y configuraciones en Firebase'
               }
             >
-              {firebaseEmail ? (
+              {firebaseEmail && firebaseAuthorized ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <Cloud className="w-3.5 h-3.5 text-amber-600" />
               )}
-              <span className="hidden xl:inline">
-                {firebaseEmail ? 'Firebase OK' : 'Conectar Firebase'}
+              <span className="hidden sm:inline">
+                {firebaseEmail && firebaseAuthorized ? 'Firebase OK' : 'Conectar Firebase'}
               </span>
             </button>
           )}

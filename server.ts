@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import express from 'express';
 import { createServer as createViteServer, build as viteBuild } from 'vite';
@@ -446,11 +447,12 @@ async function startServer() {
     return res.status(404).json({ success: false, message: `Orden #${targetOrder} no encontrada en _li ni en transacciones WMS de ubicación ST.` });
   });
 
-  // Shared multi-device board state in server memory & persisted to disk
-  const boardCacheFile = path.resolve('.cache/board_state.json');
+  // Shared multi-device board state in server memory & ephemeral container tmpdir (never reads stale repo .cache)
+  const boardCacheFile = path.join(os.tmpdir(), 'tablero_st_board_state.json');
   let sharedCards: any[] = [];
   let sharedAudits: any[] = [];
   let unassignedTrs: any[] = [];
+  let boardClearEpoch = 1;
   let hasHydratedFromCloud = false;
   let dynamicServerUsers: any[] = [];
 
@@ -462,6 +464,7 @@ async function startServer() {
         if (Array.isArray(parsed.cards)) sharedCards = parsed.cards;
         if (Array.isArray(parsed.audits)) sharedAudits = parsed.audits;
         if (Array.isArray(parsed.unassignedTrs)) unassignedTrs = parsed.unassignedTrs;
+        if (typeof parsed.boardClearEpoch === 'number') boardClearEpoch = parsed.boardClearEpoch;
       }
     } catch (e) {
       console.warn('Could not load board cache:', e);
@@ -474,7 +477,7 @@ async function startServer() {
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         boardCacheFile,
-        JSON.stringify({ cards: sharedCards, audits: sharedAudits, unassignedTrs }),
+        JSON.stringify({ cards: sharedCards, audits: sharedAudits, unassignedTrs, boardClearEpoch }),
         'utf8'
       );
     } catch (e) {
@@ -753,6 +756,7 @@ async function startServer() {
       cards: sharedCards,
       audits: sharedAudits,
       unassignedTrs,
+      clearEpoch: boardClearEpoch,
       hydratedFromCloud: hasHydratedFromCloud,
     });
   });
@@ -803,6 +807,7 @@ async function startServer() {
       restoredFromCloud,
       cards: sharedCards,
       unassignedTrs,
+      clearEpoch: boardClearEpoch,
     });
   });
 
@@ -825,8 +830,23 @@ async function startServer() {
   });
 
   app.post('/api/board/state', (req, res) => {
+    const clientEpoch = typeof req.body?.clearEpoch === 'number' ? req.body.clearEpoch : 0;
+    const isExplicitMutation = req.body?.source === 'mutation';
+
+    // Reject stale localStorage pushes from before a board clear or unprompted client startups
+    if (!isExplicitMutation || (clientEpoch > 0 && clientEpoch < boardClearEpoch)) {
+      reconcileCardsWithOneDrive();
+      return res.json({
+        success: true,
+        ignoredStalePush: true,
+        cards: sharedCards,
+        audits: sharedAudits,
+        unassignedTrs,
+        clearEpoch: boardClearEpoch,
+      });
+    }
+
     if (Array.isArray(req.body?.cards)) {
-      // Protect server board: never let a newly connected client with an empty [] state overwrite existing server cards
       if (req.body.cards.length > 0 || sharedCards.length === 0) {
         sharedCards = req.body.cards;
       }
@@ -838,16 +858,27 @@ async function startServer() {
     reconcileCardsWithOneDrive();
     pkBadgeDirty = true;
     saveBoardToDisk();
-    return res.json({ success: true, cards: sharedCards, audits: sharedAudits, unassignedTrs });
+    return res.json({
+      success: true,
+      cards: sharedCards,
+      audits: sharedAudits,
+      unassignedTrs,
+      clearEpoch: boardClearEpoch,
+    });
   });
 
   app.post('/api/board/clear', (_req, res) => {
     sharedCards = [];
     sharedAudits = [];
+    boardClearEpoch = Date.now();
     hasHydratedFromCloud = true;
     pkBadgeDirty = true;
     saveBoardToDisk();
-    return res.json({ success: true, message: 'Tablero vaciado con éxito en el servidor.' });
+    return res.json({
+      success: true,
+      clearEpoch: boardClearEpoch,
+      message: 'Tablero vaciado con éxito en el servidor.',
+    });
   });
 
   app.delete('/api/board/card/:cardId', (req, res) => {

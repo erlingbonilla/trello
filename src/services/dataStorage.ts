@@ -366,6 +366,8 @@ export function getCards(): Card[] {
   }
 }
 
+let knownServerClearEpoch = 1;
+
 export function saveCards(cards: Card[]) {
   safeSetStorage(STORAGE_KEYS.CARDS, JSON.stringify(cards));
   if (!cards || cards.length === 0) return;
@@ -373,10 +375,18 @@ export function saveCards(cards: Card[]) {
     fetch('/api/board/state', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cards, audits: getCompletedAudits() }),
+      body: JSON.stringify({
+        cards,
+        audits: getCompletedAudits(),
+        source: 'mutation',
+        clearEpoch: knownServerClearEpoch,
+      }),
     })
       .then(res => res.json())
       .then(data => {
+        if (typeof data?.clearEpoch === 'number') {
+          knownServerClearEpoch = data.clearEpoch;
+        }
         if (data && data.success && Array.isArray(data.cards)) {
           safeSetStorage(STORAGE_KEYS.CARDS, JSON.stringify(data.cards));
         }
@@ -391,12 +401,16 @@ export async function pullBoardStateFromServer(): Promise<{
   cards: Card[];
   audits: CompletedOrderAudit[];
   unassignedTrs?: UnassignedTrItem[];
+  clearEpoch?: number;
   hydratedFromCloud?: boolean;
 } | null> {
   try {
     const res = await fetch('/api/board/state');
     if (!res.ok) return null;
     const data = await res.json();
+    if (typeof data?.clearEpoch === 'number') {
+      knownServerClearEpoch = data.clearEpoch;
+    }
     if (data && data.success && Array.isArray(data.cards)) {
       safeSetStorage(STORAGE_KEYS.CARDS, JSON.stringify(data.cards));
       if (Array.isArray(data.audits)) {
@@ -406,6 +420,7 @@ export async function pullBoardStateFromServer(): Promise<{
         cards: data.cards,
         audits: data.audits || [],
         unassignedTrs: Array.isArray(data.unassignedTrs) ? data.unassignedTrs : [],
+        clearEpoch: typeof data.clearEpoch === 'number' ? data.clearEpoch : undefined,
         hydratedFromCloud: Boolean(data.hydratedFromCloud),
       };
     }
@@ -431,7 +446,14 @@ export function deleteCard(cardId: string): boolean {
 export function clearAllCards(): boolean {
   safeSetStorage(STORAGE_KEYS.CARDS, JSON.stringify([]));
   try {
-    fetch('/api/board/clear', { method: 'POST' }).catch(() => {});
+    fetch('/api/board/clear', { method: 'POST' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (typeof data?.clearEpoch === 'number') {
+          knownServerClearEpoch = data.clearEpoch;
+        }
+      })
+      .catch(() => {});
   } catch {
     //
   }
