@@ -1265,7 +1265,7 @@ async function startServer() {
   // Bulk Import cards endpoint (from CSV: Numero;Tipo;Usuario)
   app.post('/api/board/bulk-import', async (req, res) => {
     try {
-      const items: Array<{ orderNumber: string; type: string; username: string }> = req.body?.items || [];
+      const items: Array<{ orderNumber: string; type: string; username: string; note?: string; expectedLines?: number }> = req.body?.items || [];
       const clientUsers: Array<{ id: string; username?: string; name?: string }> =
         Array.isArray(req.body?.users) && req.body.users.length > 0
           ? req.body.users
@@ -1290,6 +1290,7 @@ async function startServer() {
       // Group pickers by order number:
       const orderPickersMap = new Map<string, Set<string>>();
       const orderTypeMap = new Map<string, string>();
+      const orderMetaMap = new Map<string, { note?: string; expectedLines?: number }>();
 
       const stripAccents = (s: string) =>
         s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
@@ -1336,6 +1337,11 @@ async function startServer() {
         const rawType = String(row.type || 'OV').trim().toUpperCase();
         const validCardType = rawType === 'TR' ? 'TR' : rawType === 'OF' ? 'OF' : 'OV';
         orderTypeMap.set(cleanOrd, validCardType);
+        const existingMeta = orderMetaMap.get(cleanOrd) || {};
+        orderMetaMap.set(cleanOrd, {
+          note: row.note ? String(row.note).trim() : existingMeta.note,
+          expectedLines: parseExpectedLines(row.expectedLines) ?? existingMeta.expectedLines,
+        });
       });
 
       const newCards: any[] = [];
@@ -1443,22 +1449,52 @@ async function startServer() {
 
         const pkInfo = resolvePkInfo(ord);
 
-        newCards.push({
-          id: `card_${Date.now()}_${ord}`,
-          type: cardType,
-          orderNumber: ord,
-          po: pkInfo.po,
-          fechaImp: pkInfo.fechaImp,
-          horaImp: pkInfo.horaImp,
-          client: clientName,
-          assignedPickerIds: pickers,
-          labels,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          isMulti: hasNonSt,
-          status: 'picking',
-          items: cardItems,
-        });
+        const trMeta = orderMetaMap.get(ord);
+        const nowIso = new Date().toISOString();
+
+        if (cardType === 'TR') {
+          const customNote = trMeta?.note || (liRows[0]?.client ? liRows[0].client : 'TRASLADO BODEGA ST');
+          newCards.push({
+            id: `card_${Date.now()}_${ord}`,
+            type: 'TR',
+            orderNumber: ord,
+            po: pkInfo.po,
+            fechaImp: pkInfo.fechaImp,
+            horaImp: pkInfo.horaImp,
+            client: customNote,
+            note: customNote,
+            expectedLines: trMeta?.expectedLines,
+            pickedUniqueCount: 0,
+            dispatchedUniqueCount: 0,
+            wmsPickerNames: [],
+            isManualTr: true,
+            assignedAt: nowIso,
+            assignedPickerIds: pickers,
+            labels,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            isMulti: hasNonSt,
+            status: 'picking',
+            items: [],
+          });
+        } else {
+          newCards.push({
+            id: `card_${Date.now()}_${ord}`,
+            type: cardType,
+            orderNumber: ord,
+            po: pkInfo.po,
+            fechaImp: pkInfo.fechaImp,
+            horaImp: pkInfo.horaImp,
+            client: clientName,
+            assignedPickerIds: pickers,
+            labels,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            isMulti: hasNonSt,
+            status: 'picking',
+            items: cardItems,
+          });
+        }
       });
 
       // Merge newCards with existing sharedCards (replacing duplicates if already on board)

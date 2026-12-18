@@ -23,7 +23,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     details?: string[];
   } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [parsedPreview, setParsedPreview] = useState<Array<{ orderNumber: string; type: string; username: string }>>([]);
+  const [parsedPreview, setParsedPreview] = useState<Array<{ orderNumber: string; type: string; username: string; note?: string; expectedLines?: number }>>([]);
 
   if (!isOpen) return null;
 
@@ -53,7 +53,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       return;
     }
 
-    const items: Array<{ orderNumber: string; type: string; username: string }> = [];
+    const items: Array<{ orderNumber: string; type: string; username: string; note?: string; expectedLines?: number }> = [];
     const startIndex = lines[0].toLowerCase().includes('numero') || lines[0].toLowerCase().includes('orden') ? 1 : 0;
 
     for (let i = startIndex; i < lines.length; i++) {
@@ -62,10 +62,13 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       const delimiter = line.includes(';') ? ';' : line.includes('\t') ? '\t' : ',';
       const parts = line.split(delimiter).map(p => p.trim());
       if (parts.length >= 3) {
+        const parsedLines = parts[4] ? parseInt(parts[4], 10) : NaN;
         items.push({
           orderNumber: parts[0],
           type: parts[1].toUpperCase(),
           username: parts[2],
+          note: parts[3] || undefined,
+          expectedLines: !isNaN(parsedLines) && parsedLines > 0 ? parsedLines : undefined,
         });
       } else if (parts.length === 2) {
         // Assume Order + User, default OV
@@ -201,7 +204,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                 Formato requerido: <code className="bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono text-[11px]">Numero;Tipo;Usuario</code>
               </span>
               <p className="text-[11px] text-indigo-900/80">
-                Acepta archivos CSV delimitados por punto y coma (;) o comas (,). Ejemplo: <span className="font-mono">200408636;OV;MARCO</span>
+                Acepta OV, TR y OF separados por (;) o (,). Para TR puedes agregar bodega y líneas opcionales: <span className="font-mono">200064490;TR;RICARDO;FB TUBERIA;5</span>
               </p>
             </div>
             <button
