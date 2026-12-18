@@ -1287,10 +1287,11 @@ async function startServer() {
         }
       }
 
-      // Group pickers by order number:
+      // Group pickers by order number (and separate unassigned TRs for the pool):
       const orderPickersMap = new Map<string, Set<string>>();
       const orderTypeMap = new Map<string, string>();
       const orderMetaMap = new Map<string, { note?: string; expectedLines?: number }>();
+      const unassignedPoolTrOrders = new Set<string>();
 
       const stripAccents = (s: string) =>
         s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
@@ -1328,24 +1329,62 @@ async function startServer() {
       items.forEach(row => {
         const cleanOrd = String(row.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
         if (!cleanOrd || cleanOrd === '000000000') return;
-        const pickerId = normalizeUser(row.username || '');
-        if (!orderPickersMap.has(cleanOrd)) {
-          orderPickersMap.set(cleanOrd, new Set());
-        }
-        orderPickersMap.get(cleanOrd)!.add(pickerId);
-
         const rawType = String(row.type || 'OV').trim().toUpperCase();
         const validCardType = rawType === 'TR' ? 'TR' : rawType === 'OF' ? 'OF' : 'OV';
         orderTypeMap.set(cleanOrd, validCardType);
+
         const existingMeta = orderMetaMap.get(cleanOrd) || {};
         orderMetaMap.set(cleanOrd, {
           note: row.note ? String(row.note).trim() : existingMeta.note,
           expectedLines: parseExpectedLines(row.expectedLines) ?? existingMeta.expectedLines,
         });
+
+        const rawUser = String(row.username || '').trim();
+        if (validCardType === 'TR' && !rawUser) {
+          if (!orderPickersMap.has(cleanOrd)) {
+            unassignedPoolTrOrders.add(cleanOrd);
+          }
+          return;
+        }
+
+        unassignedPoolTrOrders.delete(cleanOrd);
+        const pickerId = normalizeUser(rawUser);
+        if (!orderPickersMap.has(cleanOrd)) {
+          orderPickersMap.set(cleanOrd, new Set());
+        }
+        orderPickersMap.get(cleanOrd)!.add(pickerId);
       });
 
       const newCards: any[] = [];
       const skippedOrders: Array<{ order: string; reason: string }> = [];
+      let queuedTrCount = 0;
+      const nowPoolIso = new Date().toISOString();
+
+      unassignedPoolTrOrders.forEach(ord => {
+        const dupQueue = unassignedTrs.find((t: any) => t.orderNumber === ord);
+        const dupBoard = sharedCards.find((c: any) => c.type === 'TR' && c.orderNumber === ord && c.status !== 'completed');
+        if (dupQueue || dupBoard) {
+          skippedOrders.push({
+            order: ord,
+            reason: dupQueue ? 'Ya está en el pool Traslados TR (Sin asignar)' : 'Ya está activo en el tablero',
+          });
+          return;
+        }
+        const trMeta = orderMetaMap.get(ord);
+        const liRows = cachedLiOrderMap.get(ord) || [];
+        const customNote = trMeta?.note || (liRows[0]?.client ? liRows[0].client : 'TRASLADO BODEGA ST');
+        unassignedTrs.unshift({
+          id: `trq_${Date.now()}_${ord}`,
+          orderNumber: ord,
+          note: customNote,
+          expectedLines: trMeta?.expectedLines,
+          labels: ['traslado'],
+          createdAt: nowPoolIso,
+          createdBy: 'Carga Masiva CSV',
+          updatedAt: nowPoolIso,
+        });
+        queuedTrCount++;
+      });
 
       orderPickersMap.forEach((pickerSet, ord) => {
         const pickers = Array.from(pickerSet);
@@ -1502,16 +1541,24 @@ async function startServer() {
       const retainedCards = sharedCards.filter(c => !newOrdersSet.has(c.orderNumber));
       sharedCards = [...retainedCards, ...newCards];
 
+      // Remove any queued TRs that were explicitly assigned to a picker in this same batch
+      if (newOrdersSet.size > 0) {
+        unassignedTrs = unassignedTrs.filter((t: any) => !newOrdersSet.has(t.orderNumber));
+      }
+
       reconcileCardsWithOneDrive();
       saveBoardToDisk();
 
       return res.json({
         success: true,
         importedCount: newCards.length,
+        queuedTrCount,
         skippedCount: skippedOrders.length,
         skippedOrders,
         totalBoardCards: sharedCards.length,
+        unassignedCount: unassignedTrs.length,
         cards: sharedCards,
+        unassignedTrs,
       });
     } catch (err: any) {
       console.error('Error in /api/board/bulk-import:', err);

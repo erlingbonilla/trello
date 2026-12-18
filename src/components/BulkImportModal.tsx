@@ -71,12 +71,21 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
           expectedLines: !isNaN(parsedLines) && parsedLines > 0 ? parsedLines : undefined,
         });
       } else if (parts.length === 2) {
-        // Assume Order + User, default OV
-        items.push({
-          orderNumber: parts[0],
-          type: 'OV',
-          username: parts[1],
-        });
+        const secondUpper = parts[1].toUpperCase();
+        if (secondUpper === 'TR' || secondUpper === 'OV' || secondUpper === 'OF') {
+          items.push({
+            orderNumber: parts[0],
+            type: secondUpper,
+            username: '',
+          });
+        } else {
+          // Assume Order + User, default OV
+          items.push({
+            orderNumber: parts[0],
+            type: 'OV',
+            username: parts[1],
+          });
+        }
       }
     }
 
@@ -129,9 +138,15 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       await pullBoardStateFromServer();
       onSuccess();
 
+      const queuedCount = Number(data.queuedTrCount || 0);
+      const summaryParts: string[] = [];
+      if (data.importedCount > 0) summaryParts.push(`${data.importedCount} tarjetas en el tablero`);
+      if (queuedCount > 0) summaryParts.push(`${queuedCount} traslados enviados al pool Traslados TR (Sin asignar)`);
+      const summaryText = summaryParts.length > 0 ? summaryParts.join(' y ') : '0 registros procesados';
+
       const detailMsg = data.skippedCount > 0
-        ? `¡Importación completada! Se crearon ${data.importedCount} tarjetas en el tablero. ${data.skippedCount} órdenes no se pudieron crear (ej. sin productos ST en OneDrive).`
-        : `¡Importación exitosa! Se crearon ${data.importedCount} tarjetas y se asignaron en el tablero de acuerdo al archivo CSV.`;
+        ? `¡Importación completada! ${summaryText}. ${data.skippedCount} órdenes omitidas.`
+        : `¡Importación exitosa! ${summaryText}.`;
 
       const reasons = (data.skippedOrders || []).map((s: any) => `Orden #${s.order}: ${s.reason}`);
 
@@ -158,7 +173,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   };
 
   const handleDownloadSample = () => {
-    const sample = `Numero;Tipo;Usuario\n200408636;OV;MARCO\n200408689;OV;MARCO\n200408707;OV;MARCO\n200408695;OV;HUGO\n200408269;OV;Gerardo\n200408677;OV;MIGUEL\n200408680;OV;JOSE\n200407765;OV;RICARDO\n200064490;TR;RICARDO\n`;
+    const sample = `Numero;Tipo;Usuario;Bodega;Lineas\n200408636;OV;MARCO;;\n200408689;OV;MARCO;;\n200408695;OV;HUGO;;\n200064490;TR;RICARDO;FB TUBERIA;5\n200064929;TR;;SM CONDUCTOR;3\n`;
     const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -204,7 +219,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                 Formato requerido: <code className="bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono text-[11px]">Numero;Tipo;Usuario</code>
               </span>
               <p className="text-[11px] text-indigo-900/80">
-                Acepta OV, TR y OF separados por (;) o (,). Para TR puedes agregar bodega y líneas opcionales: <span className="font-mono">200064490;TR;RICARDO;FB TUBERIA;5</span>
+                Acepta OV, TR y OF separados por (;) o (,). Si dejas <strong>Usuario</strong> en blanco en un TR, pasa directo al pool <strong>Traslados TR (Sin asignar)</strong>.
               </p>
             </div>
             <button
@@ -303,6 +318,8 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                       <th className="py-2 px-3">Orden #</th>
                       <th className="py-2 px-3">Tipo</th>
                       <th className="py-2 px-3">Usuario Asignado</th>
+                      <th className="py-2 px-3">Bodega / Nota</th>
+                      <th className="py-2 px-3 text-center">Líneas</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
@@ -326,7 +343,19 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                           </span>
                         </td>
                         <td className="py-1.5 px-3 font-medium text-slate-700">
-                          {item.username}
+                          {item.type === 'TR' && !item.username.trim() ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
+                              Pool Traslados TR (Sin asignar)
+                            </span>
+                          ) : (
+                            item.username || '—'
+                          )}
+                        </td>
+                        <td className="py-1.5 px-3 text-slate-600 truncate max-w-[140px]">
+                          {item.note || '—'}
+                        </td>
+                        <td className="py-1.5 px-3 text-center font-mono text-slate-700">
+                          {item.expectedLines ?? (item.type === 'TR' ? '?' : '—')}
                         </td>
                       </tr>
                     ))}

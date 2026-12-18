@@ -969,7 +969,24 @@ export default function App() {
       <BulkImportModal
         isOpen={bulkImportOpen}
         onClose={() => setBulkImportOpen(false)}
-        onSuccess={refreshData}
+        onSuccess={() => {
+          pullBoardStateFromServer().then(res => {
+            if (res && res.cards) {
+              const nextTrs = res.unassignedTrs || [];
+              unassignedTrsRef.current = nextTrs;
+              setCards(res.cards);
+              if (
+                authReady &&
+                firebaseUser?.emailVerified &&
+                cloudHydratedRef.current &&
+                (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
+              ) {
+                scheduleFirestoreSync(res.cards, nextTrs);
+              }
+            }
+            refreshBadges();
+          });
+        }}
         allUsers={users}
       />
 
