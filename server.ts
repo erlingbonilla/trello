@@ -74,22 +74,38 @@ async function startServer() {
     });
     cachedTxOrderMap = txMap;
 
-    if (Array.isArray(result.pkOrders)) {
-      cachedPkOrders = result.pkOrders;
-      cachedPkFileName = result.pkFileName || '';
-      cachedPkMonth = result.pkMonth || '';
-    }
-    if (Array.isArray(result.pkRecords)) {
-      const pkMap = new Map<string, { fechaImp?: string; horaImp?: string }>();
-      result.pkRecords.forEach((rec: any) => {
-        if (rec && rec.corr) {
-          pkMap.set(String(rec.corr).trim(), {
-            fechaImp: rec.fechaImp,
-            horaImp: rec.horaImp,
-          });
-        }
-      });
-      cachedPkMap = pkMap;
+    const incomingMonth = result.pkMonth || getElSalvadorMonthStr();
+    const incomingFileName = result.pkFileName || '';
+    const incomingPkOrders = Array.isArray(result.pkOrders) ? result.pkOrders : [];
+    const incomingIsFallback = incomingFileName.includes('Respaldo');
+    const hasValidRealCacheForMonth =
+      cachedPkOrders.length > 0 &&
+      cachedPkMonth === incomingMonth &&
+      Boolean(cachedPkFileName) &&
+      !cachedPkFileName.includes('Respaldo');
+
+    // Keep real current-month _pk cache if OneDrive is mid-overwrite (transient empty or fallback),
+    // while allowing upgrades from fallback -> real _pk or rollovers to a new month.
+    if (
+      Array.isArray(result.pkOrders) &&
+      (incomingPkOrders.length > 0 || !hasValidRealCacheForMonth) &&
+      !(incomingIsFallback && hasValidRealCacheForMonth)
+    ) {
+      cachedPkOrders = incomingPkOrders;
+      cachedPkFileName = incomingFileName;
+      cachedPkMonth = incomingMonth;
+      if (Array.isArray(result.pkRecords)) {
+        const pkMap = new Map<string, { fechaImp?: string; horaImp?: string }>();
+        result.pkRecords.forEach((rec: any) => {
+          if (rec && rec.corr) {
+            pkMap.set(String(rec.corr).trim(), {
+              fechaImp: rec.fechaImp,
+              horaImp: rec.horaImp,
+            });
+          }
+        });
+        cachedPkMap = pkMap;
+      }
     }
     pkBadgeDirty = true;
   };
@@ -301,8 +317,22 @@ async function startServer() {
   const tCodeMatch = (a: string, b: string) => a === b;
 
   // Endpoint to get unassigned ST orders for the current month's _pk file
-  app.get('/api/onedrive/pk-unassigned', async (_req, res) => {
-    if (!cachedSyncResult || cachedLiOrderMap.size === 0) {
+  app.get('/api/onedrive/pk-unassigned', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const currentMonthStr = getElSalvadorMonthStr();
+    const lastSyncAgeMs = cachedSyncResult?.timestamp
+      ? Date.now() - new Date(cachedSyncResult.timestamp).getTime()
+      : Infinity;
+    const shouldResyncForFallback = cachedPkFileName.includes('Respaldo') && lastSyncAgeMs > 120000;
+
+    if (
+      forceRefresh ||
+      !cachedSyncResult ||
+      cachedLiOrderMap.size === 0 ||
+      cachedPkOrders.length === 0 ||
+      cachedPkMonth !== currentMonthStr ||
+      shouldResyncForFallback
+    ) {
       try {
         await performFolderSync();
       } catch (err: any) {
@@ -1626,10 +1656,16 @@ async function startServer() {
     }
   });
 
-  // Scheduled background sync loop (runs every 3 minutes, or whenever cache is still empty)
+  // Scheduled background sync loop (runs every 3 minutes during schedule, or to recover missing/fallback _pk)
   setInterval(() => {
-    if (!cachedSyncResult || isWithinSyncSchedule()) {
-      console.log('[Auto-Sync Schedule] Operating window active (or cache empty). Triggering background OneDrive sync...');
+    const currentMonthStr = getElSalvadorMonthStr();
+    const needsPkRecovery =
+      cachedPkOrders.length === 0 ||
+      cachedPkMonth !== currentMonthStr ||
+      cachedPkFileName.includes('Respaldo');
+
+    if (!cachedSyncResult || needsPkRecovery || isWithinSyncSchedule()) {
+      console.log('[Auto-Sync Schedule] Triggering background OneDrive sync...');
       performFolderSync().catch(err => {
         console.warn('[Auto-Sync Schedule] OneDrive sync deferred:', err.message);
       });

@@ -41,10 +41,13 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
   const [selectedPickersMap, setSelectedPickersMap] = useState<Record<string, string[]>>({});
   const [assigningOrderNum, setAssigningOrderNum] = useState<string | null>(null);
 
-  const fetchPkUnassigned = async () => {
+  const fetchPkUnassigned = async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/onedrive/pk-unassigned');
+      const url = forceRefresh
+        ? '/api/onedrive/pk-unassigned?refresh=1'
+        : '/api/onedrive/pk-unassigned';
+      const res = await fetch(url);
       if (res.ok) {
         const json = await res.json();
         if (json && json.success) {
@@ -67,7 +70,7 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      fetchPkUnassigned();
+      fetchPkUnassigned(false);
     }
   }, [isOpen]);
 
@@ -166,7 +169,7 @@ export const PkPendingModal: React.FC<PkPendingModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={fetchPkUnassigned}
+              onClick={() => fetchPkUnassigned(true)}
               disabled={loading}
               className="p-2 hover:bg-white/10 rounded-lg text-slate-300 hover:text-white transition-colors"
               title="Refrescar datos de OneDrive"

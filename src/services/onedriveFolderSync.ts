@@ -156,11 +156,15 @@ export async function resolveOneDriveFolderContext(
       }
       pkOrders = pkRecords.map(r => r.corr);
     } catch (err: any) {
-      console.error('Error procesando _pk file:', err);
+      console.error('Error procesando _pk file (puede estar en actualización en OneDrive):', err?.message || err);
+      pkFileName = '';
+      pkRecords = [];
+      pkOrders = [];
     }
   }
 
   // 5. Download and parse _li
+  const liDatesByPo = new Map<string, { shippingDate?: string; limitDate?: string }>();
   if (liFile) {
     try {
       const buffer = await downloadFile(liFile.ServerRelativeUrl);
@@ -177,6 +181,8 @@ export async function resolveOneDriveFolderContext(
         const pedidaIdx = headers.findIndex(h => h.includes('cant. pedida') || h.includes('cant. ped') || h.includes('pedida'));
         const qtyIdx = pedidaIdx >= 0 ? pedidaIdx : headers.findIndex(h => h.includes('cant'));
         const bodegaIdx = headers.findIndex(h => h.includes('bodega') || h.includes('almacen'));
+        const limitDateIdx = headers.findIndex(h => h.includes('limite') || h.includes('límite'));
+        const shipDateIdx = headers.findIndex(h => h.includes('envio') || h.includes('envío'));
 
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
@@ -189,11 +195,19 @@ export async function resolveOneDriveFolderContext(
           const rawDesc = descIdx >= 0 ? row[descIdx] : row[5] || row[3] || '';
           const rawBodega = bodegaIdx >= 0 ? row[bodegaIdx] : row[6] || row[5] || '600';
           const rawQty = qtyIdx >= 0 ? row[qtyIdx] : row[7] || row[4] || '1';
+          const rawLimitDate = limitDateIdx >= 0 ? row[limitDateIdx] : row[7] || '';
+          const rawShipDate = shipDateIdx >= 0 ? row[shipDateIdx] : row[8] || '';
 
           const orderNumber = normalizeOrderNumber(rawOrder);
           if (!orderNumber || orderNumber === '000000000') continue;
 
           const cleanPo = String(rawPo).trim().replace(/\D/g, '').replace(/^0+/, '');
+          if (cleanPo && !liDatesByPo.has(cleanPo)) {
+            liDatesByPo.set(cleanPo, {
+              shippingDate: String(rawShipDate || '').trim() || undefined,
+              limitDate: String(rawLimitDate || '').trim() || undefined,
+            });
+          }
 
           liRecords.push({
             orderNumber,
@@ -208,6 +222,63 @@ export async function resolveOneDriveFolderContext(
       }
     } catch (err: any) {
       console.error('Error procesando _li file:', err);
+    }
+  }
+
+  // Fallback: if current month _pk file is momentarily absent (e.g. mid-update in OneDrive)
+  // derive current-month POs cleanly from 2026_li using previous closed month's max CORR.
+  if (pkOrders.length === 0 && liRecords.length > 0) {
+    try {
+      const priorPkFiles = pkFiles
+        .map(f => {
+          const m = f.Name.match(/(\d{6})/);
+          return { file: f, month: m ? m[1] : '' };
+        })
+        .filter(x => x.month && x.month < currentYearMonth)
+        .sort((a, b) => b.month.localeCompare(a.month));
+
+      let maxPrevCorr = 0;
+      if (priorPkFiles.length > 0) {
+        const latestPrior = priorPkFiles[0].file;
+        const prevBuf = await downloadFile(latestPrior.ServerRelativeUrl);
+        const prevText = latestPrior.Name.endsWith('.csv') ? new TextDecoder('utf-8').decode(prevBuf) : prevBuf;
+        const prevRecs = parsePkRecords(prevText);
+        for (const r of prevRecs) {
+          const num = parseInt(String(r.corr).replace(/\D/g, ''), 10);
+          if (!isNaN(num) && num > maxPrevCorr) maxPrevCorr = num;
+        }
+      }
+
+      const yyyyMmPrefix = `${currentYearMonth.slice(0, 4)}-${currentYearMonth.slice(4, 6)}`;
+      const fallbackPos = new Set<string>();
+
+      for (const r of liRecords) {
+        if (!r.po) continue;
+        const poNum = parseInt(String(r.po).replace(/\D/g, ''), 10);
+        if (maxPrevCorr > 0) {
+          if (!isNaN(poNum) && poNum > maxPrevCorr) {
+            fallbackPos.add(r.po);
+          }
+        } else {
+          const dates = liDatesByPo.get(r.po);
+          if (
+            (dates?.shippingDate && dates.shippingDate.startsWith(yyyyMmPrefix)) ||
+            (!dates?.shippingDate && dates?.limitDate && dates.limitDate >= `${yyyyMmPrefix}-01`)
+          ) {
+            fallbackPos.add(r.po);
+          }
+        }
+      }
+
+      if (fallbackPos.size > 0) {
+        pkOrders = Array.from(fallbackPos);
+        pkRecords = pkOrders.map(corr => ({ corr }));
+        pkFileName = `${currentYearMonth}_pk (Respaldo 2026_li)`;
+        pkMonth = currentYearMonth;
+        console.log(`[OneDrive Sync] ${currentYearMonth}_pk no disponible; usando respaldo 2026_li (${pkOrders.length} POs del mes ${currentYearMonth}, maxPrevCorr=${maxPrevCorr}).`);
+      }
+    } catch (fallbackErr: any) {
+      console.warn('No se pudo construir respaldo _pk desde 2026_li:', fallbackErr?.message || fallbackErr);
     }
   }
 
