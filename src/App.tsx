@@ -17,7 +17,6 @@ import {
   clearAllCards,
   safeSetStorage,
 } from './services/dataStorage';
-import { isWithinSyncSchedule } from './utils/syncSchedule';
 import {
   auth,
   logOutFirebase,
@@ -59,9 +58,9 @@ export default function App() {
     initStorage();
     setCards(getCards());
 
-    // Pull latest shared state from server on startup
+    // Pull latest shared state from server on startup if server is already hydrated
     pullBoardStateFromServer().then(res => {
-      if (res && res.cards) {
+      if (res && res.cards && (res.hydratedFromCloud || res.cards.length > 0 || (res.unassignedTrs?.length || 0) > 0)) {
         unassignedTrsRef.current = res.unassignedTrs || [];
         setCards(res.cards);
       }
@@ -80,9 +79,100 @@ export default function App() {
   const [firebaseErrorMessage, setFirebaseErrorMessage] = useState<string | null>(null);
 
   const cloudHydratedRef = useRef(false);
+  const rehydratingRef = useRef(false);
   const unassignedTrsRef = useRef<UnassignedTrItem[]>([]);
   const currentUserRef = useRef<User>(currentUser);
   currentUserRef.current = currentUser;
+
+  const hydrateFromFirebase = async (fbUser: FirebaseUser) => {
+    if (rehydratingRef.current) return;
+    rehydratingRef.current = true;
+    try {
+      const cloudState = await loadCloudBoardOnce(fbUser);
+      if (!cloudState) {
+        cloudHydratedRef.current = false;
+        setFirebaseAuthorized(false);
+        const stats = getCloudSyncStats();
+        setFirebaseErrorCode('permission-denied');
+        setFirebaseErrorMessage(stats.error || 'Esta cuenta no está autorizada para escribir en el tablero.');
+        setFirebaseModalOpen(true);
+        return;
+      }
+
+      setFirebaseAuthorized(true);
+      setFirebaseErrorCode(null);
+      setFirebaseErrorMessage(null);
+
+      // Restore custom labels & custom users if present in Firestore
+      if (Array.isArray(cloudState.labels) && cloudState.labels.length > 0) {
+        safeSetStorage('app_trello_labels_v3', JSON.stringify(cloudState.labels));
+      }
+
+      let mergedUsers = getUsers();
+      if (Array.isArray(cloudState.users) && cloudState.users.length > 0) {
+        const existingMap = new Map(mergedUsers.map(u => [u.id, u]));
+        cloudState.users.forEach(cu => {
+          const existing = existingMap.get(cu.id);
+          if (!existing) {
+            mergedUsers.push(cu);
+          } else {
+            existingMap.set(cu.id, {
+              ...existing,
+              name: cu.name,
+              username: cu.username,
+              role: cu.role,
+              active: cu.active,
+              avatarColor: cu.avatarColor || existing.avatarColor,
+              password: cu.password || existing.password,
+            });
+          }
+        });
+        mergedUsers = Array.from(new Map(mergedUsers.map(u => [u.id, u])).values());
+        safeSetStorage('app_trello_users_v3', JSON.stringify(mergedUsers));
+        setUsers(mergedUsers);
+      }
+
+      // Hydrate Express server RAM if Render cold-started empty
+      const hydrateRes = await fetch('/api/board/hydrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cards: cloudState.cards,
+          unassignedTrs: cloudState.unassignedTrs,
+          customUsers: mergedUsers,
+        }),
+      });
+      const hydratedData = hydrateRes.ok ? await hydrateRes.json() : null;
+
+      cloudHydratedRef.current = true;
+
+      const finalCards: Card[] = Array.isArray(hydratedData?.cards)
+        ? hydratedData.cards
+        : cloudState.cards;
+      const finalTrs: UnassignedTrItem[] = Array.isArray(hydratedData?.unassignedTrs)
+        ? hydratedData.unassignedTrs
+        : cloudState.unassignedTrs;
+
+      unassignedTrsRef.current = finalTrs;
+      safeSetStorage('app_trello_cards_v3', JSON.stringify(finalCards));
+      setCards(finalCards);
+      refreshBadges();
+
+      // Sync any server-side changes back to Firestore (dirty-diff: 0 writes if identical)
+      if (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador') {
+        await syncDiffToFirestore(finalCards, finalTrs);
+        await syncAppConfigToFirestore(getStoredLabels(), mergedUsers);
+      }
+    } catch (err: any) {
+      console.warn('Error hydrating board from Firebase:', err);
+      setFirebaseAuthorized(false);
+      setFirebaseErrorCode(err?.code || 'firestore-error');
+      setFirebaseErrorMessage(err?.message || 'No se pudo completar la conexión con Firebase.');
+      setFirebaseModalOpen(true);
+    } finally {
+      rehydratingRef.current = false;
+    }
+  };
 
   // Firebase Auth subscription & one-time cold-start hydration
   useEffect(() => {
@@ -106,89 +196,7 @@ export default function App() {
         return;
       }
 
-      try {
-        const cloudState = await loadCloudBoardOnce(fbUser);
-        if (!cloudState) {
-          cloudHydratedRef.current = false;
-          setFirebaseAuthorized(false);
-          const stats = getCloudSyncStats();
-          setFirebaseErrorCode('permission-denied');
-          setFirebaseErrorMessage(stats.error || 'Esta cuenta no está autorizada para escribir en el tablero.');
-          setFirebaseModalOpen(true);
-          return;
-        }
-
-        setFirebaseAuthorized(true);
-        setFirebaseErrorCode(null);
-        setFirebaseErrorMessage(null);
-
-        // Restore custom labels & custom users if present in Firestore
-        if (Array.isArray(cloudState.labels) && cloudState.labels.length > 0) {
-          safeSetStorage('app_trello_labels_v3', JSON.stringify(cloudState.labels));
-        }
-
-        let mergedUsers = getUsers();
-        if (Array.isArray(cloudState.users) && cloudState.users.length > 0) {
-          const existingMap = new Map(mergedUsers.map(u => [u.id, u]));
-          cloudState.users.forEach(cu => {
-            const existing = existingMap.get(cu.id);
-            if (!existing) {
-              mergedUsers.push(cu);
-            } else {
-              existingMap.set(cu.id, {
-                ...existing,
-                name: cu.name,
-                username: cu.username,
-                role: cu.role,
-                active: cu.active,
-                avatarColor: cu.avatarColor || existing.avatarColor,
-                password: cu.password || existing.password,
-              });
-            }
-          });
-          mergedUsers = Array.from(new Map(mergedUsers.map(u => [u.id, u])).values());
-          safeSetStorage('app_trello_users_v3', JSON.stringify(mergedUsers));
-          setUsers(mergedUsers);
-        }
-
-        // Hydrate Express server RAM if Render cold-started empty
-        const hydrateRes = await fetch('/api/board/hydrate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cards: cloudState.cards,
-            unassignedTrs: cloudState.unassignedTrs,
-            customUsers: mergedUsers,
-          }),
-        });
-        const hydratedData = hydrateRes.ok ? await hydrateRes.json() : null;
-
-        cloudHydratedRef.current = true;
-
-        const finalCards: Card[] = Array.isArray(hydratedData?.cards)
-          ? hydratedData.cards
-          : cloudState.cards;
-        const finalTrs: UnassignedTrItem[] = Array.isArray(hydratedData?.unassignedTrs)
-          ? hydratedData.unassignedTrs
-          : cloudState.unassignedTrs;
-
-        unassignedTrsRef.current = finalTrs;
-        safeSetStorage('app_trello_cards_v3', JSON.stringify(finalCards));
-        setCards(finalCards);
-        refreshBadges();
-
-        // Sync any server-side changes back to Firestore (dirty-diff: 0 writes if identical)
-        if (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador') {
-          await syncDiffToFirestore(finalCards, finalTrs);
-          await syncAppConfigToFirestore(getStoredLabels(), mergedUsers);
-        }
-      } catch (err: any) {
-        console.warn('Error hydrating board from Firebase:', err);
-        setFirebaseAuthorized(false);
-        setFirebaseErrorCode(err?.code || 'firestore-error');
-        setFirebaseErrorMessage(err?.message || 'No se pudo completar la conexión con Firebase.');
-        setFirebaseModalOpen(true);
-      }
+      await hydrateFromFirebase(fbUser);
     });
 
     return () => unsub();
@@ -217,22 +225,30 @@ export default function App() {
     }
   };
 
-  // Multi-device poll against Express RAM (0 Firestore reads; writes ONLY on real delta)
+  // Multi-device poll against Express RAM (0 Firestore reads; re-hydrates Render if it wakes up cold)
   useEffect(() => {
     const syncState = () => {
       pullBoardStateFromServer().then(res => {
-        if (res && res.cards) {
-          const nextTrs = res.unassignedTrs || [];
-          unassignedTrsRef.current = nextTrs;
-          setCards(res.cards);
-          if (
-            authReady &&
-            firebaseUser?.emailVerified &&
-            cloudHydratedRef.current &&
-            (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
-          ) {
-            scheduleFirestoreSync(res.cards, nextTrs);
+        if (!res || !res.cards) return;
+
+        // If Render slept & restarted cold (unhydrated empty RAM), restore from Firestore instead of wiping!
+        if (!res.hydratedFromCloud && res.cards.length === 0 && (res.unassignedTrs?.length || 0) === 0) {
+          if (auth.currentUser?.emailVerified) {
+            hydrateFromFirebase(auth.currentUser);
           }
+          return;
+        }
+
+        const nextTrs = res.unassignedTrs || [];
+        unassignedTrsRef.current = nextTrs;
+        setCards(res.cards);
+        if (
+          authReady &&
+          firebaseUser?.emailVerified &&
+          cloudHydratedRef.current &&
+          (currentUserRef.current.role === 'master' || currentUserRef.current.role === 'asignador')
+        ) {
+          scheduleFirestoreSync(res.cards, nextTrs);
         }
       });
     };
@@ -253,29 +269,6 @@ export default function App() {
       setTick(t => t + 1);
     }, 30000);
     return () => clearInterval(timer);
-  }, []);
-
-  // Schedule-aware background auto-sync poll (every 15s) and on startup
-  useEffect(() => {
-    const syncWithServer = () => {
-      pullBoardStateFromServer().then(res => {
-        if (res && res.cards) {
-          unassignedTrsRef.current = res.unassignedTrs || [];
-          setCards(res.cards);
-        }
-      });
-    };
-
-    // Run immediately on mount
-    syncWithServer();
-
-    const syncInterval = setInterval(() => {
-      if (isWithinSyncSchedule()) {
-        syncWithServer();
-      }
-    }, 15000); // 15 seconds
-
-    return () => clearInterval(syncInterval);
   }, []);
 
   // Modals state
@@ -1040,10 +1033,24 @@ export default function App() {
         }}
         onManualSync={async () => {
           const res = await pullBoardStateFromServer();
+          if (
+            res &&
+            !res.hydratedFromCloud &&
+            res.cards.length === 0 &&
+            (res.unassignedTrs?.length || 0) === 0 &&
+            auth.currentUser?.emailVerified
+          ) {
+            await hydrateFromFirebase(auth.currentUser);
+            return;
+          }
           const latestCards = res?.cards || cards;
           const latestTrs = res?.unassignedTrs || unassignedTrsRef.current;
           await syncDiffToFirestore(latestCards, latestTrs);
           await syncAppConfigToFirestore(getStoredLabels(), getUsers());
+          const stats = getCloudSyncStats();
+          if (stats.error) {
+            setFirebaseErrorMessage(stats.error);
+          }
         }}
       />
     </div>

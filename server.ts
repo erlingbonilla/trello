@@ -776,14 +776,32 @@ async function startServer() {
     }
 
     let restoredFromCloud = false;
-    if (sharedCards.length === 0 && unassignedTrs.length === 0 && !hasHydratedFromCloud) {
+    if (!hasHydratedFromCloud && boardClearEpoch === 1) {
       if (incomingCards.length > 0) {
-        sharedCards = incomingCards;
-        restoredFromCloud = true;
+        const existingCardKeys = new Set(
+          sharedCards.map((c: any) => `${c.type}_${String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0')}`)
+        );
+        incomingCards.forEach((c: any) => {
+          const key = `${c.type}_${String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0')}`;
+          if (!existingCardKeys.has(key)) {
+            sharedCards.push(c);
+            existingCardKeys.add(key);
+            restoredFromCloud = true;
+          }
+        });
       }
       if (incomingTrs.length > 0) {
-        unassignedTrs = incomingTrs;
-        restoredFromCloud = true;
+        const existingTrOrders = new Set(
+          unassignedTrs.map((t: any) => String(t.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0'))
+        );
+        incomingTrs.forEach((t: any) => {
+          const ord = String(t.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
+          if (!existingTrOrders.has(ord)) {
+            unassignedTrs.push(t);
+            existingTrOrders.add(ord);
+            restoredFromCloud = true;
+          }
+        });
       }
     } else if (incomingCards.length > 0) {
       // Server already has live state: only append completed TR history missing from RAM
@@ -1062,6 +1080,7 @@ async function startServer() {
       updatedAt: now,
     };
     unassignedTrs.unshift(item);
+    hasHydratedFromCloud = true;
     saveBoardToDisk();
     return res.json({ success: true, item, unassignedCount: unassignedTrs.length });
   });
@@ -1132,6 +1151,7 @@ async function startServer() {
     };
 
     sharedCards = [...sharedCards.filter((c: any) => !(c.type === 'TR' && c.orderNumber === trItem.orderNumber)), newCard];
+    hasHydratedFromCloud = true;
     reconcileCardsWithOneDrive();
     pkBadgeDirty = true;
     saveBoardToDisk();
@@ -1546,6 +1566,7 @@ async function startServer() {
         unassignedTrs = unassignedTrs.filter((t: any) => !newOrdersSet.has(t.orderNumber));
       }
 
+      hasHydratedFromCloud = true;
       reconcileCardsWithOneDrive();
       saveBoardToDisk();
 

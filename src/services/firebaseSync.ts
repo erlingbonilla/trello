@@ -398,6 +398,18 @@ export async function syncDiffToFirestore(cards: Card[], unassignedTrs: Unassign
   if (!user || !user.emailVerified) return;
 
   const isAdminUser = isVerifiedAdminEmail(user);
+
+  // Safety guard: never wipe an entire non-empty Firestore board from an empty poll
+  // (explicit full clears must go through clearCloudBoard())
+  if (
+    cards.length === 0 &&
+    unassignedTrs.length === 0 &&
+    (persistedCardFingerprints.size > 0 || persistedTrFingerprints.size > 0)
+  ) {
+    return;
+  }
+
+  let firstSyncError: string | null = null;
   const desiredCardIds = new Set<string>();
   const desiredTrIds = new Set<string>();
 
@@ -423,7 +435,8 @@ export async function syncDiffToFirestore(cards: Card[], unassignedTrs: Unassign
         persistedCardFingerprints.set(docId, { hash: nextHash, payload: nextPayload });
         syncStats.writesThisSession += 1;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, cardPath);
+        firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+        console.error(`Firestore CREATE error (${cardPath}):`, err);
       }
     } else if (prev.hash !== nextHash) {
       // Terminal state check: skip update for non-admin if already completed
@@ -495,22 +508,26 @@ export async function syncDiffToFirestore(cards: Card[], unassignedTrs: Unassign
           }
           persistedCardFingerprints.set(docId, { hash: nextHash, payload: nextPayload });
         } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, cardPath);
+          firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+          console.error(`Firestore UPDATE error (${cardPath}):`, err);
         }
       }
     }
   }
 
-  // Delete cards that were removed from active board or completed OV/OF
-  for (const existingDocId of Array.from(persistedCardFingerprints.keys())) {
-    if (!desiredCardIds.has(existingDocId)) {
-      const cardPath = `boards/${BOARD_ID}/cards/${existingDocId}`;
-      try {
-        await deleteDoc(doc(db, cardPath));
-        persistedCardFingerprints.delete(existingDocId);
-        syncStats.writesThisSession += 1;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, cardPath);
+  // Delete cards that were removed individually (never mass-wipe when array is unexpectedly empty)
+  if (cards.length > 0 || persistedCardFingerprints.size <= 1) {
+    for (const existingDocId of Array.from(persistedCardFingerprints.keys())) {
+      if (!desiredCardIds.has(existingDocId)) {
+        const cardPath = `boards/${BOARD_ID}/cards/${existingDocId}`;
+        try {
+          await deleteDoc(doc(db, cardPath));
+          persistedCardFingerprints.delete(existingDocId);
+          syncStats.writesThisSession += 1;
+        } catch (err) {
+          firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+          console.error(`Firestore DELETE error (${cardPath}):`, err);
+        }
       }
     }
   }
@@ -536,7 +553,8 @@ export async function syncDiffToFirestore(cards: Card[], unassignedTrs: Unassign
         persistedTrFingerprints.set(docId, { hash: nextHash, payload: nextPayload });
         syncStats.writesThisSession += 1;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, trPath);
+        firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+        console.error(`Firestore CREATE error (${trPath}):`, err);
       }
     } else if (prev.hash !== nextHash) {
       const trPath = `boards/${BOARD_ID}/unassigned_trs/${docId}`;
@@ -554,26 +572,30 @@ export async function syncDiffToFirestore(cards: Card[], unassignedTrs: Unassign
         persistedTrFingerprints.set(docId, { hash: nextHash, payload: nextPayload });
         syncStats.writesThisSession += 1;
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, trPath);
+        firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+        console.error(`Firestore UPDATE error (${trPath}):`, err);
       }
     }
   }
 
-  for (const existingTrId of Array.from(persistedTrFingerprints.keys())) {
-    if (!desiredTrIds.has(existingTrId)) {
-      const trPath = `boards/${BOARD_ID}/unassigned_trs/${existingTrId}`;
-      try {
-        await deleteDoc(doc(db, trPath));
-        persistedTrFingerprints.delete(existingTrId);
-        syncStats.writesThisSession += 1;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, trPath);
+  if (unassignedTrs.length > 0 || persistedTrFingerprints.size <= 1) {
+    for (const existingTrId of Array.from(persistedTrFingerprints.keys())) {
+      if (!desiredTrIds.has(existingTrId)) {
+        const trPath = `boards/${BOARD_ID}/unassigned_trs/${existingTrId}`;
+        try {
+          await deleteDoc(doc(db, trPath));
+          persistedTrFingerprints.delete(existingTrId);
+          syncStats.writesThisSession += 1;
+        } catch (err) {
+          firstSyncError = firstSyncError || (err instanceof Error ? err.message : String(err));
+          console.error(`Firestore DELETE error (${trPath}):`, err);
+        }
       }
     }
   }
 
   syncStats.lastSyncedAt = new Date().toISOString();
-  syncStats.error = null;
+  syncStats.error = firstSyncError;
 }
 
 export function scheduleFirestoreSync(cards: Card[], unassignedTrs: UnassignedTrItem[]) {
