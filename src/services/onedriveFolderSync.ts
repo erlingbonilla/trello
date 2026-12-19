@@ -179,6 +179,8 @@ export async function resolveOneDriveFolderContext(
         const prodIdx = headers.findIndex(h => (h.includes('producto') || h.includes('item')) && !h.includes('desc'));
         const descIdx = headers.findIndex(h => h.includes('descrip') || h.includes('nombre'));
         const pedidaIdx = headers.findIndex(h => h.includes('cant. pedida') || h.includes('cant. ped') || h.includes('pedida'));
+        const enviadaIdx = headers.findIndex(h => h.includes('cant. enviada') || h.includes('enviada'));
+        const pendienteIdx = headers.findIndex(h => h.includes('cant. pendiente') || h.includes('pendiente'));
         const qtyIdx = pedidaIdx >= 0 ? pedidaIdx : headers.findIndex(h => h.includes('cant'));
         const bodegaIdx = headers.findIndex(h => h.includes('bodega') || h.includes('almacen'));
         const limitDateIdx = headers.findIndex(h => h.includes('limite') || h.includes('límite'));
@@ -195,6 +197,8 @@ export async function resolveOneDriveFolderContext(
           const rawDesc = descIdx >= 0 ? row[descIdx] : row[5] || row[3] || '';
           const rawBodega = bodegaIdx >= 0 ? row[bodegaIdx] : row[6] || row[5] || '600';
           const rawQty = qtyIdx >= 0 ? row[qtyIdx] : row[7] || row[4] || '1';
+          const rawShippedQty = enviadaIdx >= 0 ? row[enviadaIdx] : '';
+          const rawPendingQty = pendienteIdx >= 0 ? row[pendienteIdx] : '';
           const rawLimitDate = limitDateIdx >= 0 ? row[limitDateIdx] : row[7] || '';
           const rawShipDate = shipDateIdx >= 0 ? row[shipDateIdx] : row[8] || '';
 
@@ -209,6 +213,13 @@ export async function resolveOneDriveFolderContext(
             });
           }
 
+          const parsedShipped = rawShippedQty !== '' && rawShippedQty !== undefined
+            ? parseFloat(String(rawShippedQty).replace(',', '.'))
+            : NaN;
+          const parsedPending = rawPendingQty !== '' && rawPendingQty !== undefined
+            ? parseFloat(String(rawPendingQty).replace(',', '.'))
+            : NaN;
+
           liRecords.push({
             orderNumber,
             po: cleanPo || undefined,
@@ -216,6 +227,8 @@ export async function resolveOneDriveFolderContext(
             productCode: normalizeProductCode(rawProd),
             description: rawDesc.trim(),
             requestedQty: parseFloat(rawQty.replace(',', '.')) || 1,
+            shippedQty: !isNaN(parsedShipped) ? parsedShipped : undefined,
+            pendingQty: !isNaN(parsedPending) ? parsedPending : undefined,
             bodegaCode: rawBodega.trim(),
           });
         }

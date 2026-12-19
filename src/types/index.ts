@@ -126,6 +126,8 @@ export interface LiOrderRecord {
   productCode: string;
   description: string;
   requestedQty: number;
+  shippedQty?: number;
+  pendingQty?: number;
   bodegaCode: string;
 }
 

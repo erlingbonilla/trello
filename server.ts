@@ -225,13 +225,8 @@ async function startServer() {
       ];
       const stTxs = txs.filter(t => isSTLocation(t.bodega));
 
-      const hasDl = stTxs.some(t => {
-        const txType = String(t.transactionType || '').toUpperCase();
-        return t.cantDelta < 0 && (txType === 'DL' || txType === 'REQDEL' || txType === 'TRPROD');
-      });
-
-      if (hasDl) return;
-
+      // Evaluate completion per ST line rather than discarding the entire order on a single DL,
+      // so partially dispatched orders with remaining ST lines stay visible in Pending to Assign.
       let allItemsFinished = true;
       let anyItemPicked = false;
       let finishedItemsCount = 0;
@@ -245,6 +240,7 @@ async function startServer() {
         });
 
         let pickedTotal = 0;
+        let deliveredTotal = 0;
         prodTxs.forEach(t => {
           const txType = String(t.transactionType || '').toUpperCase();
           if (t.cantDelta < 0 && (txType === 'PI' || txType === 'PIREQ' || txType === 'PIPROD')) {
@@ -252,17 +248,30 @@ async function startServer() {
             if (!piEmployee && t.employeeName) {
               piEmployee = t.employeeName;
             }
+          } else if (t.cantDelta < 0 && (txType === 'DL' || txType === 'REQDEL' || txType === 'TRPROD')) {
+            deliveredTotal += Math.abs(t.cantDelta);
+            if (!piEmployee && t.employeeName) {
+              piEmployee = t.employeeName;
+            }
           }
         });
 
         const req = r.requestedQty || 1;
-        const isItemDone = req > 0 && pickedTotal >= req;
+        const shippedInLi = typeof r.pendingQty === 'number' && r.pendingQty <= 0;
+        const isItemDone =
+          shippedInLi ||
+          (req > 0 && (pickedTotal >= req || deliveredTotal >= req));
+
+        const effectivePicked = Math.max(pickedTotal, deliveredTotal, shippedInLi ? req : 0);
+
         if (isItemDone) {
           finishedItemsCount++;
           anyItemPicked = true;
         } else {
           allItemsFinished = false;
-          if (pickedTotal > 0) anyItemPicked = true;
+          if (effectivePicked > 0 || (typeof r.shippedQty === 'number' && r.shippedQty > 0)) {
+            anyItemPicked = true;
+          }
         }
 
         return {
@@ -270,7 +279,7 @@ async function startServer() {
           productCode: r.productCode,
           description: r.description,
           requestedQty: req,
-          pickedQty: pickedTotal,
+          pickedQty: effectivePicked,
           bodegaCode: r.bodegaCode,
           isFinished: isItemDone,
         };
@@ -279,6 +288,8 @@ async function startServer() {
       if (stRows.length > 0 && allItemsFinished) {
         return;
       }
+
+      const pendingItems = itemsWithProgress.filter(it => !it.isFinished);
 
       seenOrderNumbers.add(realOrderNum);
 
@@ -289,14 +300,14 @@ async function startServer() {
         po: cleanCorr,
         type: 'OV',
         client: firstRow.client || `CLIENTE ORDEN ${realOrderNum}`,
-        bodegaCode: firstRow.bodegaCode || '600',
+        bodegaCode: (pendingItems[0] || stRows[0]).bodegaCode || '600',
         fechaImp: pkEntry?.fechaImp,
         horaImp: pkEntry?.horaImp,
         wmsStatus: anyItemPicked ? 'parcial' : 'sin_iniciar',
         pickedEmployeeName: piEmployee || undefined,
         finishedItemsCount,
         totalItemsCount: stRows.length,
-        items: itemsWithProgress,
+        items: pendingItems,
       });
     });
 
