@@ -85,7 +85,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-slate-200/90 shadow-2xs backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 lg:px-6 h-14 flex items-center justify-between gap-2 sm:gap-3">
         {/* Zone 1: Brand Title & Sync Schedule Indicator */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black shadow-xs tracking-tighter">
@@ -116,13 +116,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 />
               </span>
               <span className="font-mono font-bold">Auto-Sync</span>
-              <span className="hidden xl:inline text-[9.5px]">({scheduleInfo.scheduleBadge})</span>
+              <span className="hidden 2xl:inline text-[9.5px]">({scheduleInfo.scheduleBadge})</span>
             </div>
           </div>
         </div>
 
         {/* Zone 2: Navigation & Action Controls */}
-        <nav className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 justify-start sm:justify-end overflow-x-auto">
+        <nav className="flex items-center gap-1 sm:gap-1.5 xl:gap-2 min-w-0 flex-1 justify-start sm:justify-end overflow-x-auto lg:overflow-visible">
           {/* Search Button */}
           <button
             onClick={onOpenSearch}
@@ -137,7 +137,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {(currentUser.role === 'master' || currentUser.role === 'asignador') && (
             <button
               onClick={onOpenSummary}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
               title="Tabla Resumen"
             >
               <BarChart3 className="w-3.5 h-3.5 text-slate-500" />
@@ -148,7 +148,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* OneDrive & Data Integration */}
           <button
             onClick={onOpenDataSync}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg border border-sky-200/70 transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg border border-sky-200/70 transition-colors whitespace-nowrap shrink-0"
             title="Sincronizar OneDrive"
           >
             <div className="relative">
@@ -169,7 +169,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {canCreate && onFirebaseClick && (
             <button
               onClick={onFirebaseClick}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 firebaseEmail && firebaseAuthorized
                   ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
                   : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
@@ -195,11 +195,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           {canManageUsers && (
             <button
               onClick={onOpenUserManagement}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
               title="Gestión de Usuarios"
             >
               <Users className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden lg:inline">Usuarios</span>
+              <span className="hidden xl:inline">Usuarios</span>
             </button>
           )}
 
@@ -207,11 +207,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           {canManageUsers && onOpenManageLabels && (
             <button
               onClick={onOpenManageLabels}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/70 rounded-lg transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
               title="Administrar Etiquetas (Texto y Colores)"
             >
               <Tag className="w-3.5 h-3.5 text-indigo-600" />
-              <span className="hidden lg:inline">Etiquetas</span>
+              <span className="hidden xl:inline">Etiquetas</span>
             </button>
           )}
 
@@ -219,7 +219,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {canCreate && onOpenBulkImport && (
             <button
               onClick={onOpenBulkImport}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors whitespace-nowrap shadow-2xs"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors whitespace-nowrap shadow-2xs shrink-0"
               title="Subir Tarjetas Masivas en CSV (Trello)"
             >
               <Upload className="w-3.5 h-3.5 text-indigo-600" />
@@ -231,7 +231,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {canCreate && (
             <button
               onClick={onOpenCreateCard}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-2xs transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-2xs transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Crear Tarjeta</span>

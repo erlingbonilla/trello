@@ -137,15 +137,43 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
     [allUsers]
   );
 
+  const fetchJsonWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 15000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      const text = await res.text();
+      let json: any = null;
+      if (text) {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          throw new Error(
+            res.ok
+              ? 'El servidor devolvió una respuesta inesperada.'
+              : `El servidor respondió con error (${res.status}). Intenta de nuevo.`
+          );
+        }
+      }
+      return { res, json };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('El servidor tardó demasiado en responder. Verifica tu conexión e intenta de nuevo.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const fetchOverview = async (attempt = 1) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/tr/overview', { cache: 'no-store' });
+      const { res, json } = await fetchJsonWithTimeout('/api/tr/overview', { cache: 'no-store' }, 15000);
       if (!res.ok) {
-        throw new Error(`Error ${res.status} al cargar traslados.`);
+        throw new Error(json?.message || `Error ${res.status} al cargar traslados.`);
       }
-      const json = await res.json();
       if (json && json.success) {
         setOverview({
           ...json,
@@ -198,7 +226,7 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
     setCreating(true);
     try {
-      const res = await fetch('/api/tr/create', {
+      const { res, json } = await fetchJsonWithTimeout('/api/tr/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -208,9 +236,8 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
           createdBy: currentUser.name,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback({ type: 'error', message: json.message || 'No se pudo crear el traslado.' });
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'No se pudo crear el traslado.' });
         return;
       }
 
@@ -221,7 +248,7 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
         type: 'success',
         message: `TR #${clean} agregado a la cola Sin asignar (etiqueta TR aplicada automáticamente).`,
       });
-      await fetchOverview();
+      fetchOverview();
       onDataChanged();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err.message || 'Error de conexión.' });
@@ -248,37 +275,84 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
     }
     setBusyId(tr.id);
     setFeedback(null);
+    let assignedCard: Card | null = null;
     try {
-      const res = await fetch(`/api/tr/${tr.id}/assign`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pickerIds }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback({ type: 'error', message: json.message || 'Error al asignar traslado.' });
+      const { res, json } = await fetchJsonWithTimeout(
+        `/api/tr/${encodeURIComponent(tr.id)}/assign`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pickerIds }),
+        },
+        15000
+      );
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'Error al asignar traslado.' });
+        if (res.status === 404) {
+          fetchOverview();
+          onDataChanged();
+        }
         return;
       }
-      setFeedback({ type: 'success', message: `TR #${tr.orderNumber} asignado y enviado al tablero.` });
-      await fetchOverview();
-      onDataChanged();
+      assignedCard = json.card || null;
+      const pickerNames = pickerIds.map(id => userNameMap.get(id) || id).join(', ');
+      setOverview(prev => {
+        const nextUnassigned = prev.unassignedTrs.filter(item => item.id !== tr.id);
+        const nextBoard = assignedCard
+          ? [...prev.boardTrs.filter(c => !(c.type === 'TR' && c.orderNumber === tr.orderNumber)), assignedCard]
+          : prev.boardTrs;
+        return {
+          ...prev,
+          unassignedTrs: nextUnassigned,
+          boardTrs: nextBoard,
+          counts: {
+            ...prev.counts,
+            sinAsignar: nextUnassigned.length,
+            enProceso: nextBoard.filter(c => c.status === 'picking').length,
+          },
+        };
+      });
+      setSelectedPickersMap(prev => {
+        const copy = { ...prev };
+        delete copy[tr.id];
+        return copy;
+      });
+      setFeedback({
+        type: 'success',
+        message: `TR #${tr.orderNumber} asignado a ${pickerNames} y enviado al tablero.`,
+      });
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err.message || 'Error de conexión.' });
+      setFeedback({ type: 'error', message: err.message || 'Error de conexión al asignar el traslado.' });
+      return;
     } finally {
       setBusyId(null);
     }
+
+    onDataChanged();
+    fetchOverview();
   };
 
   const handleDeleteUnassigned = async (tr: UnassignedTrItem) => {
     setBusyId(tr.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/tr/${tr.id}`, { method: 'DELETE' });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        await fetchOverview();
-        onDataChanged();
+      const { res, json } = await fetchJsonWithTimeout(`/api/tr/${encodeURIComponent(tr.id)}`, { method: 'DELETE' });
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'No se pudo eliminar el traslado.' });
+        return;
       }
+      setOverview(prev => {
+        const nextUnassigned = prev.unassignedTrs.filter(item => item.id !== tr.id);
+        return {
+          ...prev,
+          unassignedTrs: nextUnassigned,
+          counts: { ...prev.counts, sinAsignar: nextUnassigned.length },
+        };
+      });
+      onDataChanged();
+      fetchOverview();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Error de conexión al eliminar.' });
     } finally {
       setBusyId(null);
     }
@@ -292,8 +366,9 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
   const saveEditUnassigned = async (id: string) => {
     setBusyId(id);
+    setFeedback(null);
     try {
-      const res = await fetch(`/api/tr/${id}`, {
+      const { res, json } = await fetchJsonWithTimeout(`/api/tr/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -301,11 +376,15 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
           expectedLines: editLines.trim() === '' ? null : Number(editLines),
         }),
       });
-      if (res.ok) {
-        setEditingId(null);
-        await fetchOverview();
-        onDataChanged();
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'No se pudo guardar los cambios.' });
+        return;
       }
+      setEditingId(null);
+      onDataChanged();
+      fetchOverview();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Error de conexión al guardar.' });
     } finally {
       setBusyId(null);
     }
@@ -313,8 +392,9 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
   const saveEditBoardCard = async (cardId: string) => {
     setBusyId(cardId);
+    setFeedback(null);
     try {
-      const res = await fetch(`/api/tr/card/${cardId}/update`, {
+      const { res, json } = await fetchJsonWithTimeout(`/api/tr/card/${encodeURIComponent(cardId)}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -322,11 +402,15 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
           expectedLines: editLines.trim() === '' ? null : Number(editLines),
         }),
       });
-      if (res.ok) {
-        setEditingId(null);
-        await fetchOverview();
-        onDataChanged();
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'No se pudo actualizar la tarjeta.' });
+        return;
       }
+      setEditingId(null);
+      onDataChanged();
+      fetchOverview();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Error de conexión al actualizar.' });
     } finally {
       setBusyId(null);
     }
@@ -334,16 +418,21 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
   const handleSetBoardTrStatus = async (cardId: string, status: 'picking' | 'despacho' | 'completed') => {
     setBusyId(cardId);
+    setFeedback(null);
     try {
-      const res = await fetch(`/api/tr/card/${cardId}/status`, {
+      const { res, json } = await fetchJsonWithTimeout(`/api/tr/card/${encodeURIComponent(cardId)}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       });
-      if (res.ok) {
-        await fetchOverview();
-        onDataChanged();
+      if (!res.ok || !json?.success) {
+        setFeedback({ type: 'error', message: json?.message || 'No se pudo cambiar el estado.' });
+        return;
       }
+      onDataChanged();
+      fetchOverview();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Error de conexión al cambiar estado.' });
     } finally {
       setBusyId(null);
     }
