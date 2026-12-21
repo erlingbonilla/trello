@@ -85,20 +85,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-slate-200/90 shadow-2xs backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Brand Title & Sync Schedule Indicator */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black shadow-xs tracking-tighter">
             ST
           </div>
-          <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
-            <span className="text-base font-bold text-slate-900 tracking-tight whitespace-nowrap">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
+            <span className="text-sm sm:text-base font-bold text-slate-900 tracking-tight whitespace-nowrap">
               Tablero Logístico
             </span>
             
             {/* Auto-sync Schedule Badge */}
             <div
-              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border w-fit ${
                 scheduleInfo.isActive
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
                   : 'bg-slate-100 text-slate-600 border-slate-200'
@@ -122,11 +122,11 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Zone 2: Navigation & Action Controls */}
-        <nav className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <nav className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 justify-start sm:justify-end overflow-x-auto">
           {/* Search Button */}
           <button
             onClick={onOpenSearch}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             title="Buscar Orden OV/TR/OF"
           >
             <Search className="w-3.5 h-3.5 text-slate-500" />

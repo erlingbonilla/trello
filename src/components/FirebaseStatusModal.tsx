@@ -23,6 +23,8 @@ interface FirebaseStatusModalProps {
   onManualSync: () => Promise<void>;
 }
 
+const AUTHORIZED_ADMIN_EMAIL = 'erling_bonilla@yahoo.com.mx';
+
 export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
   isOpen,
   onClose,
@@ -43,6 +45,18 @@ export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
   const currentDomain = typeof window !== 'undefined' ? window.location.hostname : '';
   const isUnauthorizedDomain = authErrorCode === 'auth/unauthorized-domain';
   const isProviderDisabled = authErrorCode === 'auth/operation-not-allowed';
+  const isOfflineError =
+    authErrorCode === 'unavailable' ||
+    /client is offline|unavailable|sin conexión|failed to fetch|network/i.test(authErrorMessage || '');
+  const isWrongEmail =
+    Boolean(firebaseEmail) &&
+    !isAuthorized &&
+    !isOfflineError &&
+    firebaseEmail?.toLowerCase() !== AUTHORIZED_ADMIN_EMAIL;
+
+  const displayErrorMessage = isOfflineError
+    ? 'No se pudo contactar con Firebase en este momento (conexión móvil lenta o sin señal). Reintenta en unos segundos.'
+    : authErrorMessage;
 
   const handleCopyDomain = () => {
     if (!currentDomain) return;
@@ -86,20 +100,20 @@ export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in duration-150">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in duration-150">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
           <div className="flex items-center gap-2.5">
             <div
               className={`p-2 rounded-xl ${
-                firebaseEmail && isAuthorized
+                firebaseEmail && isAuthorized && !authErrorMessage
                   ? 'bg-emerald-100 text-emerald-700'
                   : authErrorMessage
                   ? 'bg-red-100 text-red-700'
                   : 'bg-amber-100 text-amber-700'
               }`}
             >
-              {firebaseEmail && isAuthorized ? (
+              {firebaseEmail && isAuthorized && !authErrorMessage ? (
                 <CheckCircle2 className="w-5 h-5" />
               ) : authErrorMessage ? (
                 <AlertTriangle className="w-5 h-5" />
@@ -123,45 +137,65 @@ export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 text-xs">
-          {firebaseEmail && isAuthorized ? (
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+          {firebaseEmail && isAuthorized && !isOfflineError ? (
             <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
               <div className="flex items-center gap-2 font-bold text-emerald-900">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Conectado correctamente a Firebase</span>
               </div>
-              <p className="text-emerald-800">
+              <p className="text-emerald-800 break-all">
                 Cuenta activa: <span className="font-mono font-bold">{firebaseEmail}</span>
               </p>
               <p className="text-[11px] text-emerald-700">
                 Los cambios de tarjetas, traslados TR, etiquetas y usuarios se guardan automáticamente en la nube.
               </p>
             </div>
-          ) : firebaseEmail && !isAuthorized ? (
+          ) : firebaseEmail && isOfflineError ? (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Sin conexión temporal con Firebase</span>
+              </div>
+              <p className="text-amber-800 break-all">
+                Tu sesión (<span className="font-mono font-bold">{firebaseEmail}</span>) sigue activa y autorizada, pero el teléfono perdió respuesta momentánea de la nube.
+              </p>
+            </div>
+          ) : isWrongEmail ? (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
               <div className="flex items-center gap-2 font-bold text-amber-900">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>Cuenta sin permiso de escritura</span>
               </div>
-              <p className="text-amber-800">
+              <p className="text-amber-800 break-all">
                 Iniciaste sesión con <span className="font-mono font-bold">{firebaseEmail}</span>, pero el administrador autorizado es{' '}
-                <span className="font-mono font-bold">erling_bonilla@yahoo.com.mx</span>.
+                <span className="font-mono font-bold">{AUTHORIZED_ADMIN_EMAIL}</span>.
+              </p>
+            </div>
+          ) : firebaseEmail && !isAuthorized ? (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Verificando acceso con Firebase</span>
+              </div>
+              <p className="text-amber-800 break-all">
+                Sesión activa: <span className="font-mono font-bold">{firebaseEmail}</span>. Presiona <strong>Reintentar conexión</strong> si no completó la carga.
               </p>
             </div>
           ) : (
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 space-y-1">
               <div className="font-bold text-slate-900">Aún no hay sesión de Google conectada</div>
               <p className="text-[11px] text-slate-600">
-                Conecta tu cuenta <span className="font-mono font-semibold">erling_bonilla@yahoo.com.mx</span> para respaldar el tablero en Firebase.
+                Conecta tu cuenta <span className="font-mono font-semibold">{AUTHORIZED_ADMIN_EMAIL}</span> para respaldar el tablero en Firebase.
               </p>
             </div>
           )}
 
-          {authErrorMessage && (
+          {displayErrorMessage && (
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 space-y-2.5 text-red-900">
               <div className="flex items-start gap-2 font-bold">
                 <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <span>{authErrorMessage}</span>
+                <span className="break-words">{displayErrorMessage}</span>
               </div>
 
               {isUnauthorizedDomain && currentDomain && (
@@ -213,8 +247,8 @@ export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
         </div>
 
         {/* Footer actions */}
-        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-          {firebaseEmail && isAuthorized ? (
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
+          {firebaseEmail && (isAuthorized || !isWrongEmail) ? (
             <>
               <button
                 type="button"
@@ -232,7 +266,7 @@ export const FirebaseStatusModal: React.FC<FirebaseStatusModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-2xs transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                <span>Sincronizar ahora</span>
+                <span>{isOfflineError || !isAuthorized ? 'Reintentar conexión' : 'Sincronizar ahora'}</span>
               </button>
             </>
           ) : (

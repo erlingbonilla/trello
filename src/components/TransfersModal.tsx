@@ -28,6 +28,7 @@ interface TransfersModalProps {
   onDataChanged: () => void;
   onOpenCardDetail?: (card: Card) => void;
   initialTab?: 'unassigned' | 'active' | 'summary';
+  initialUnassignedTrs?: UnassignedTrItem[];
 }
 
 interface OverviewResponse {
@@ -84,16 +85,19 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
   onDataChanged,
   onOpenCardDetail,
   initialTab = 'unassigned',
+  initialUnassignedTrs = [],
 }) => {
   const [activeTab, setActiveTab] = useState<'unassigned' | 'active' | 'summary'>(initialTab);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [showMobileCreateForm, setShowMobileCreateForm] = useState(false);
   const [overview, setOverview] = useState<OverviewResponse>({
     success: true,
-    unassignedTrs: [],
+    unassignedTrs: initialUnassignedTrs,
     boardTrs: [],
     wmsOnlyTrs: [],
     counts: {
-      sinAsignar: 0,
+      sinAsignar: initialUnassignedTrs.length,
       enProceso: 0,
       sinDespachar: 0,
       despachados: 0,
@@ -133,18 +137,32 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
     [allUsers]
   );
 
-  const fetchOverview = async () => {
+  const fetchOverview = async (attempt = 1) => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch('/api/tr/overview');
-      if (res.ok) {
-        const json = await res.json();
-        if (json && json.success) {
-          setOverview(json);
-        }
+      const res = await fetch('/api/tr/overview', { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`Error ${res.status} al cargar traslados.`);
       }
-    } catch (e) {
+      const json = await res.json();
+      if (json && json.success) {
+        setOverview({
+          ...json,
+          unassignedTrs: Array.isArray(json.unassignedTrs) ? json.unassignedTrs : [],
+          boardTrs: Array.isArray(json.boardTrs) ? json.boardTrs : [],
+          wmsOnlyTrs: Array.isArray(json.wmsOnlyTrs) ? json.wmsOnlyTrs : [],
+        });
+      } else {
+        throw new Error(json?.message || 'Respuesta inválida del servidor.');
+      }
+    } catch (e: any) {
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 900));
+        return fetchOverview(attempt + 1);
+      }
       console.error('Error cargando resumen de traslados:', e);
+      setLoadError(e?.message || 'No se pudieron cargar los traslados. Toca Reintentar.');
     } finally {
       setLoading(false);
     }
@@ -154,6 +172,16 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
     if (isOpen) {
       setActiveTab(initialTab);
       setFeedback(null);
+      setLoadError(null);
+      setShowMobileCreateForm(false);
+      // Pre-populate immediately from app state so mobile never flashes "0 traslados" while fetching
+      if (initialUnassignedTrs.length > 0) {
+        setOverview(prev => ({
+          ...prev,
+          unassignedTrs: initialUnassignedTrs,
+          counts: { ...prev.counts, sinAsignar: initialUnassignedTrs.length },
+        }));
+      }
       fetchOverview();
     }
   }, [isOpen, initialTab]);
@@ -456,7 +484,7 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={fetchOverview}
+              onClick={() => fetchOverview(1)}
               disabled={loading}
               className="p-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
               title="Actualizar datos de traslados"
@@ -546,80 +574,112 @@ export const TransfersModal: React.FC<TransfersModalProps> = ({
 
           {/* TAB 1: SIN ASIGNAR + CREATE FORM */}
           {activeTab === 'unassigned' && (
-            <div className="space-y-4">
-              {canManage && (
-                <form
-                  onSubmit={handleCreateTr}
-                  className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3"
-                >
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                      <Plus className="w-4 h-4 text-slate-700" />
-                      <span>Crear nuevo Traslado TR</span>
-                    </h3>
-                    <span className="text-[10.5px] text-slate-500">
-                      La etiqueta <strong className="bg-slate-800 text-white px-1.5 py-0.2 rounded text-[9.5px]">TR</strong> se asigna automáticamente. Líneas vacías quedan como <strong>?</strong>.
-                    </span>
+            <div className="space-y-3 sm:space-y-4">
+              {loadError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                    <span className="truncate">{loadError}</span>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                    <div className="sm:col-span-3">
-                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
-                        1. Número TR (9 dígitos)
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={9}
-                        value={newOrderNumber}
-                        onChange={e => setNewOrderNumber(e.target.value.replace(/\D/g, '').slice(0, 9))}
-                        placeholder="200064929"
-                        className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-5">
-                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
-                        2. Bodega / Comentario
-                      </label>
-                      <input
-                        type="text"
-                        value={newNote}
-                        onChange={e => setNewNote(e.target.value)}
-                        placeholder="Ej. FB TUBERIA, SM Conductor"
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
-                        3. Líneas (opc.)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={newExpectedLines}
-                        onChange={e => setNewExpectedLines(e.target.value)}
-                        placeholder="?"
-                        className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2 flex items-end">
-                      <button
-                        type="submit"
-                        disabled={creating}
-                        className="w-full px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{creating ? 'Guardando...' : 'Crear TR'}</span>
-                      </button>
-                    </div>
-                  </div>
-                </form>
+                  <button
+                    type="button"
+                    onClick={() => fetchOverview(1)}
+                    className="px-2.5 py-1 bg-white border border-red-300 rounded-lg font-bold text-red-800 hover:bg-red-100 shrink-0 cursor-pointer"
+                  >
+                    Reintentar
+                  </button>
+                </div>
               )}
 
-              {overview.unassignedTrs.length === 0 ? (
+              {canManage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileCreateForm(v => !v)}
+                    className="sm:hidden w-full px-3.5 py-2 bg-slate-900 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showMobileCreateForm ? 'Ocultar formulario' : 'Crear nuevo Traslado TR'}</span>
+                  </button>
+
+                  <form
+                    onSubmit={handleCreateTr}
+                    className={`${showMobileCreateForm ? 'block' : 'hidden'} sm:block p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3`}
+                  >
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <Plus className="w-4 h-4 text-slate-700" />
+                        <span>Crear nuevo Traslado TR</span>
+                      </h3>
+                      <span className="text-[10.5px] text-slate-500">
+                        La etiqueta <strong className="bg-slate-800 text-white px-1.5 py-0.2 rounded text-[9.5px]">TR</strong> se asigna automáticamente. Líneas vacías quedan como <strong>?</strong>.
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          1. Número TR (9 dígitos)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={9}
+                          value={newOrderNumber}
+                          onChange={e => setNewOrderNumber(e.target.value.replace(/\D/g, '').slice(0, 9))}
+                          placeholder="200064929"
+                          className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          2. Bodega / Comentario
+                        </label>
+                        <input
+                          type="text"
+                          value={newNote}
+                          onChange={e => setNewNote(e.target.value)}
+                          placeholder="Ej. FB TUBERIA, SM Conductor"
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          3. Líneas (opc.)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={newExpectedLines}
+                          onChange={e => setNewExpectedLines(e.target.value)}
+                          placeholder="?"
+                          className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-900/20"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 flex items-end">
+                        <button
+                          type="submit"
+                          disabled={creating}
+                          className="w-full px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{creating ? 'Guardando...' : 'Crear TR'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </>
+              )}
+
+              {loading && overview.unassignedTrs.length === 0 ? (
+                <div className="p-10 text-center bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex flex-col items-center gap-2">
+                  <RefreshCw className="w-5 h-5 text-slate-500 animate-spin" />
+                  <span>Cargando traslados TR...</span>
+                </div>
+              ) : overview.unassignedTrs.length === 0 ? (
                 <div className="p-10 text-center bg-slate-50 border border-dashed border-slate-300 rounded-xl text-xs text-slate-500">
                   No hay traslados TR pendientes de asignar.
                 </div>

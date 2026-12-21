@@ -991,104 +991,112 @@ async function startServer() {
   };
 
   app.get('/api/tr/overview', (_req, res) => {
-    reconcileCardsWithOneDrive();
+    try {
+      reconcileCardsWithOneDrive();
 
-    const knownTrNumbers = new Set<string>();
-    unassignedTrs.forEach((tr: any) => {
-      knownTrNumbers.add(String(tr.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0'));
-    });
-
-    const boardTrs = sharedCards
-      .filter((c: any) => c.type === 'TR')
-      .map((c: any) => {
-        const cleanOrd = String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
-        knownTrNumbers.add(cleanOrd);
-        return {
-          ...c,
-          wmsFirstPickAt: normalizeWmsDateTime(c.wmsFirstPickAt),
-        };
+      const knownTrNumbers = new Set<string>();
+      unassignedTrs.forEach((tr: any) => {
+        knownTrNumbers.add(String(tr.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0'));
       });
 
-    // Detect TRs present ONLY in WMS (ITR + PIREQ/REQDEL in ST location) that were never loaded into the app
-    const wmsOnlyTrs: any[] = [];
-    cachedTxOrderMap.forEach((txs, ordKey) => {
-      if (!ordKey || ordKey === '000000000' || knownTrNumbers.has(ordKey)) return;
-      const itrTxs = (txs || []).filter((t: any) => {
-        if (!isSTLocation(t.bodega)) return false;
-        const sap = String(t.sapRef || '').trim().toUpperCase();
-        const txType = String(t.transactionType || '').trim().toUpperCase();
-        return sap.includes('ITR') && (txType === 'PIREQ' || txType === 'REQDEL');
+      const boardTrs = sharedCards
+        .filter((c: any) => c.type === 'TR')
+        .map((c: any) => {
+          const cleanOrd = String(c.orderNumber || '').replace(/\D/g, '').slice(-9).padStart(9, '0');
+          knownTrNumbers.add(cleanOrd);
+          return {
+            ...c,
+            wmsFirstPickAt: normalizeWmsDateTime(c.wmsFirstPickAt),
+          };
+        });
+
+      // Detect TRs present ONLY in WMS (ITR + PIREQ/REQDEL in ST location) that were never loaded into the app
+      const wmsOnlyTrs: any[] = [];
+      cachedTxOrderMap.forEach((txs, ordKey) => {
+        if (!ordKey || ordKey === '000000000' || knownTrNumbers.has(ordKey)) return;
+        const itrTxs = (txs || []).filter((t: any) => {
+          if (!isSTLocation(t.bodega)) return false;
+          const sap = String(t.sapRef || '').trim().toUpperCase();
+          const txType = String(t.transactionType || '').trim().toUpperCase();
+          return sap.includes('ITR') && (txType === 'PIREQ' || txType === 'REQDEL');
+        });
+        if (itrTxs.length === 0) return;
+
+        const pickedCodes = new Set<string>();
+        const dispatchedCodes = new Set<string>();
+        const pickers = new Set<string>();
+        const bodegas = new Set<string>();
+        let firstPickAt: string | undefined;
+        let lastPickAt: string | undefined;
+        let lastDispatchAt: string | undefined;
+
+        itrTxs.forEach((t: any) => {
+          const txType = String(t.transactionType || '').trim().toUpperCase();
+          const delta = typeof t.cantDelta === 'number' ? t.cantDelta : parseFloat(String(t.cantDelta).replace(',', '.')) || 0;
+          const prodClean = String(t.productCode || '').replace(/^0+/, '').toUpperCase();
+          if (t.bodega) bodegas.add(String(t.bodega).trim());
+          if (t.employeeName) pickers.add(String(t.employeeName).trim());
+          const dt = normalizeWmsDateTime(t.dateTime);
+
+          if (delta < 0 && txType === 'PIREQ') {
+            if (prodClean) pickedCodes.add(prodClean);
+            if (dt && (!firstPickAt || dt < firstPickAt)) firstPickAt = dt;
+            if (dt && (!lastPickAt || dt > lastPickAt)) lastPickAt = dt;
+          }
+          if (delta < 0 && txType === 'REQDEL') {
+            if (prodClean) dispatchedCodes.add(prodClean);
+            if (dt && (!lastDispatchAt || dt > lastDispatchAt)) lastDispatchAt = dt;
+          }
+        });
+
+        if (pickedCodes.size === 0 && dispatchedCodes.size === 0) return;
+
+        const isDispatched = dispatchedCodes.size > 0 && dispatchedCodes.size >= pickedCodes.size;
+        wmsOnlyTrs.push({
+          orderNumber: ordKey,
+          status: isDispatched ? 'despachado' : 'sin_despachar',
+          pickedUniqueCount: pickedCodes.size,
+          dispatchedUniqueCount: dispatchedCodes.size,
+          pickerNames: Array.from(pickers),
+          firstPickAt,
+          lastPickAt,
+          lastDispatchAt,
+          bodegas: Array.from(bodegas),
+        });
       });
-      if (itrTxs.length === 0) return;
 
-      const pickedCodes = new Set<string>();
-      const dispatchedCodes = new Set<string>();
-      const pickers = new Set<string>();
-      const bodegas = new Set<string>();
-      let firstPickAt: string | undefined;
-      let lastPickAt: string | undefined;
-      let lastDispatchAt: string | undefined;
+      wmsOnlyTrs.sort((a, b) =>
+        String(b.lastDispatchAt || b.lastPickAt || '').localeCompare(String(a.lastDispatchAt || a.lastPickAt || ''))
+      );
 
-      itrTxs.forEach((t: any) => {
-        const txType = String(t.transactionType || '').trim().toUpperCase();
-        const delta = typeof t.cantDelta === 'number' ? t.cantDelta : parseFloat(String(t.cantDelta).replace(',', '.')) || 0;
-        const prodClean = String(t.productCode || '').replace(/^0+/, '').toUpperCase();
-        if (t.bodega) bodegas.add(String(t.bodega).trim());
-        if (t.employeeName) pickers.add(String(t.employeeName).trim());
-        const dt = normalizeWmsDateTime(t.dateTime);
+      const enProceso = boardTrs.filter((c: any) => c.status === 'picking').length;
+      const sinDespachar = boardTrs.filter((c: any) => c.status === 'despacho').length;
+      const despachados = boardTrs.filter((c: any) => c.status === 'completed').length;
+      const wmsSinDespachar = wmsOnlyTrs.filter(w => w.status === 'sin_despachar').length;
+      const wmsDespachados = wmsOnlyTrs.filter(w => w.status === 'despachado').length;
 
-        if (delta < 0 && txType === 'PIREQ') {
-          if (prodClean) pickedCodes.add(prodClean);
-          if (dt && (!firstPickAt || dt < firstPickAt)) firstPickAt = dt;
-          if (dt && (!lastPickAt || dt > lastPickAt)) lastPickAt = dt;
-        }
-        if (delta < 0 && txType === 'REQDEL') {
-          if (prodClean) dispatchedCodes.add(prodClean);
-          if (dt && (!lastDispatchAt || dt > lastDispatchAt)) lastDispatchAt = dt;
-        }
+      return res.json({
+        success: true,
+        unassignedTrs,
+        boardTrs,
+        wmsOnlyTrs,
+        counts: {
+          sinAsignar: unassignedTrs.length,
+          enProceso,
+          sinDespachar,
+          despachados,
+          wmsOnlyTotal: wmsOnlyTrs.length,
+          wmsSinDespachar,
+          wmsDespachados,
+        },
       });
-
-      if (pickedCodes.size === 0 && dispatchedCodes.size === 0) return;
-
-      const isDispatched = dispatchedCodes.size > 0 && dispatchedCodes.size >= pickedCodes.size;
-      wmsOnlyTrs.push({
-        orderNumber: ordKey,
-        status: isDispatched ? 'despachado' : 'sin_despachar',
-        pickedUniqueCount: pickedCodes.size,
-        dispatchedUniqueCount: dispatchedCodes.size,
-        pickerNames: Array.from(pickers),
-        firstPickAt,
-        lastPickAt,
-        lastDispatchAt,
-        bodegas: Array.from(bodegas),
+    } catch (err: any) {
+      console.error('Error in /api/tr/overview:', err);
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Error interno al consultar traslados.',
       });
-    });
-
-    wmsOnlyTrs.sort((a, b) =>
-      String(b.lastDispatchAt || b.lastPickAt || '').localeCompare(String(a.lastDispatchAt || a.lastPickAt || ''))
-    );
-
-    const enProceso = boardTrs.filter((c: any) => c.status === 'picking').length;
-    const sinDespachar = boardTrs.filter((c: any) => c.status === 'despacho').length;
-    const despachados = boardTrs.filter((c: any) => c.status === 'completed').length;
-    const wmsSinDespachar = wmsOnlyTrs.filter(w => w.status === 'sin_despachar').length;
-    const wmsDespachados = wmsOnlyTrs.filter(w => w.status === 'despachado').length;
-
-    return res.json({
-      success: true,
-      unassignedTrs,
-      boardTrs,
-      wmsOnlyTrs,
-      counts: {
-        sinAsignar: unassignedTrs.length,
-        enProceso,
-        sinDespachar,
-        despachados,
-        wmsOnlyTotal: wmsOnlyTrs.length,
-        wmsSinDespachar,
-        wmsDespachados,
-      },
-    });
+    }
   });
 
   app.post('/api/tr/create', (req, res) => {

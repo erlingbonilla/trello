@@ -231,12 +231,37 @@ export function isVerifiedAdminEmail(user: FirebaseUser | null): boolean {
   return Boolean(user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
 }
 
+export function isTransientFirestoreError(err: unknown): boolean {
+  const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  const code = String((err as any)?.code || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch')
+  );
+}
+
+async function withTransientRetry<T>(fn: () => Promise<T>, retries = 1, delayMs = 1200): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (retries > 0 && isTransientFirestoreError(err)) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return withTransientRetry(fn, retries - 1, delayMs * 1.5);
+    }
+    throw err;
+  }
+}
+
 export async function ensureBoardMemberOrAdmin(user: FirebaseUser): Promise<boolean> {
   if (!user.emailVerified) return false;
   const boardRef = doc(db, 'boards', BOARD_ID);
 
   try {
-    const boardSnap = await getDoc(boardRef);
+    const boardSnap = await withTransientRetry(() => getDoc(boardRef), 2, 1200);
     syncStats.readsThisSession += 1;
 
     if (!boardSnap.exists()) {
@@ -256,11 +281,15 @@ export async function ensureBoardMemberOrAdmin(user: FirebaseUser): Promise<bool
 
     if (isVerifiedAdminEmail(user)) return true;
 
-    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    const adminSnap = await withTransientRetry(() => getDoc(doc(db, 'admins', user.uid)), 1, 1000);
     syncStats.readsThisSession += 1;
     if (adminSnap.exists() && adminSnap.data()?.active === true) return true;
 
-    const memberSnap = await getDoc(doc(db, 'boards', BOARD_ID, 'members', user.uid));
+    const memberSnap = await withTransientRetry(
+      () => getDoc(doc(db, 'boards', BOARD_ID, 'members', user.uid)),
+      1,
+      1000
+    );
     syncStats.readsThisSession += 1;
     return memberSnap.exists() && memberSnap.data()?.active === true;
   } catch (err) {

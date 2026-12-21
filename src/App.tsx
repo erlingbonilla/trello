@@ -26,6 +26,7 @@ import {
 } from './firebase';
 import {
   getCloudSyncStats,
+  isTransientFirestoreError,
   loadCloudBoardOnce,
   resetCloudSyncSession,
   scheduleFirestoreSync,
@@ -61,7 +62,7 @@ export default function App() {
     // Pull latest shared state from server on startup if server is already hydrated
     pullBoardStateFromServer().then(res => {
       if (res && res.cards && (res.hydratedFromCloud || res.cards.length > 0 || (res.unassignedTrs?.length || 0) > 0)) {
-        unassignedTrsRef.current = res.unassignedTrs || [];
+        updateUnassignedTrs(res.unassignedTrs || []);
         setCards(res.cards);
       }
     });
@@ -80,9 +81,15 @@ export default function App() {
 
   const cloudHydratedRef = useRef(false);
   const rehydratingRef = useRef(false);
+  const [unassignedTrs, setUnassignedTrs] = useState<UnassignedTrItem[]>([]);
   const unassignedTrsRef = useRef<UnassignedTrItem[]>([]);
   const currentUserRef = useRef<User>(currentUser);
   currentUserRef.current = currentUser;
+
+  const updateUnassignedTrs = (nextTrs: UnassignedTrItem[]) => {
+    unassignedTrsRef.current = nextTrs;
+    setUnassignedTrs(nextTrs);
+  };
 
   const hydrateFromFirebase = async (fbUser: FirebaseUser) => {
     if (rehydratingRef.current) return;
@@ -153,7 +160,7 @@ export default function App() {
         ? hydratedData.unassignedTrs
         : cloudState.unassignedTrs;
 
-      unassignedTrsRef.current = finalTrs;
+      updateUnassignedTrs(finalTrs);
       safeSetStorage('app_trello_cards_v3', JSON.stringify(finalCards));
       setCards(finalCards);
       refreshBadges();
@@ -165,10 +172,17 @@ export default function App() {
       }
     } catch (err: any) {
       console.warn('Error hydrating board from Firebase:', err);
+      const isOffline = isTransientFirestoreError(err);
       setFirebaseAuthorized(false);
-      setFirebaseErrorCode(err?.code || 'firestore-error');
-      setFirebaseErrorMessage(err?.message || 'No se pudo completar la conexión con Firebase.');
-      setFirebaseModalOpen(true);
+      setFirebaseErrorCode(isOffline ? 'unavailable' : err?.code || 'firestore-error');
+      setFirebaseErrorMessage(
+        isOffline
+          ? 'No se pudo contactar con Firebase en este momento (conexión móvil lenta o sin señal). Reintenta en unos segundos.'
+          : err?.message || 'No se pudo completar la conexión con Firebase.'
+      );
+      if (!isOffline) {
+        setFirebaseModalOpen(true);
+      }
     } finally {
       rehydratingRef.current = false;
     }
@@ -240,7 +254,7 @@ export default function App() {
         }
 
         const nextTrs = res.unassignedTrs || [];
-        unassignedTrsRef.current = nextTrs;
+        updateUnassignedTrs(nextTrs);
         setCards(res.cards);
         if (
           authReady &&
@@ -253,12 +267,21 @@ export default function App() {
       });
     };
 
+    const handleOnline = () => {
+      syncState();
+      if (auth.currentUser?.emailVerified && !cloudHydratedRef.current) {
+        hydrateFromFirebase(auth.currentUser);
+      }
+    };
+
     const interval = setInterval(syncState, 10000);
     window.addEventListener('focus', syncState);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', syncState);
+      window.removeEventListener('online', handleOnline);
     };
   }, [authReady, firebaseUser]);
 
@@ -966,7 +989,7 @@ export default function App() {
           pullBoardStateFromServer().then(res => {
             if (res && res.cards) {
               const nextTrs = res.unassignedTrs || [];
-              unassignedTrsRef.current = nextTrs;
+              updateUnassignedTrs(nextTrs);
               setCards(res.cards);
               if (
                 authReady &&
@@ -996,11 +1019,12 @@ export default function App() {
         onClose={() => setTransfersModalOpen(false)}
         currentUser={currentUser}
         allUsers={users}
+        initialUnassignedTrs={unassignedTrs}
         onDataChanged={() => {
           pullBoardStateFromServer().then(res => {
             if (res && res.cards) {
               const nextTrs = res.unassignedTrs || [];
-              unassignedTrsRef.current = nextTrs;
+              updateUnassignedTrs(nextTrs);
               setCards(res.cards);
               if (
                 authReady &&
@@ -1032,6 +1056,10 @@ export default function App() {
           setFirebaseErrorMessage(null);
         }}
         onManualSync={async () => {
+          if (auth.currentUser?.emailVerified && !cloudHydratedRef.current) {
+            await hydrateFromFirebase(auth.currentUser);
+            return;
+          }
           const res = await pullBoardStateFromServer();
           if (
             res &&
@@ -1050,6 +1078,9 @@ export default function App() {
           const stats = getCloudSyncStats();
           if (stats.error) {
             setFirebaseErrorMessage(stats.error);
+          } else {
+            setFirebaseErrorCode(null);
+            setFirebaseErrorMessage(null);
           }
         }}
       />
