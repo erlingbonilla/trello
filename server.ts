@@ -30,6 +30,7 @@ async function startServer() {
   let cachedWmsItrTrs: any[] | null = null;
   let pkBadgeDirty = true;
   let isSyncing = false;
+  let lastSyncError: string | null = null;
   let syncPromise: Promise<any> | null = null;
 
   const rebuildIndexes = (result: any) => {
@@ -141,10 +142,33 @@ async function startServer() {
       try {
         console.log('Iniciando resolveOneDriveFolderContext:', url);
         const result = await resolveOneDriveFolderContext(url);
+        if (!result.prodOk && cachedSyncResult?.transactions) {
+          const prevProd = cachedSyncResult.transactions.filter((t: any) => t.source === 'productividad');
+          if (prevProd.length > 0) {
+            const seen = new Set(
+              (result.transactions || []).map(
+                (tx: any) => `${tx.sapRef}|${tx.lisaRef}|${tx.productCode}|${tx.transactionType}|${tx.cantDelta}|${tx.ubicacion}|${tx.dateTime}`
+              )
+            );
+            for (const tx of prevProd) {
+              const key = `${tx.sapRef}|${tx.lisaRef}|${tx.productCode}|${tx.transactionType}|${tx.cantDelta}|${tx.ubicacion}|${tx.dateTime}`;
+              if (!seen.has(key)) {
+                result.transactions.push(tx);
+                seen.add(key);
+              }
+            }
+            result.prodCount = result.transactions.filter((t: any) => t.source === 'productividad').length;
+            console.warn(`[OneDrive Sync] Productividad.xlsx no disponible en esta lectura; se conservaron ${prevProd.length} movimientos en vivo previos.`);
+          }
+        }
         cachedSyncResult = result;
+        lastSyncError = null;
         rebuildIndexes(result);
-        console.log(`Sincronización completada: ${result.liCount} órdenes _li (${cachedLiOrderMap.size} únicas), ${result.trCount + result.prodCount} transacciones.`);
+        console.log(`Sincronización completada: ${result.liCount} órdenes _li (${cachedLiOrderMap.size} únicas), ${result.trCount} _tr + ${result.prodCount} productividad.`);
         return result;
+      } catch (err: any) {
+        lastSyncError = err?.message || 'Error al sincronizar con OneDrive';
+        throw err;
       } finally {
         isSyncing = false;
         syncPromise = null;
@@ -161,8 +185,10 @@ async function startServer() {
         isSyncing,
         liCount: 0,
         trCount: 0,
+        prodCount: 0,
         filesFound: [],
         lastSync: null,
+        lastSyncError,
       });
     }
     return res.json({
@@ -170,8 +196,10 @@ async function startServer() {
       isSyncing,
       liCount: cachedSyncResult.liCount,
       trCount: cachedSyncResult.trCount + cachedSyncResult.prodCount,
+      prodCount: cachedSyncResult.prodCount,
       filesFound: cachedSyncResult.filesFound,
       lastSync: cachedSyncResult.timestamp,
+      lastSyncError,
     });
   });
 

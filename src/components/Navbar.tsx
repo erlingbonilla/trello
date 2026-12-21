@@ -49,7 +49,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onFirebaseClick,
 }) => {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [oneDriveStatus, setOneDriveStatus] = useState<{ isSynced: boolean; liCount: number } | null>(null);
+  const [oneDriveStatus, setOneDriveStatus] = useState<{ isSynced: boolean; liCount: number; lastSync?: string | null; prodCount?: number } | null>(null);
 
   const scheduleInfo = getSyncScheduleInfo();
 
@@ -59,7 +59,12 @@ export const Navbar: React.FC<NavbarProps> = ({
         .then(res => res.json())
         .then(data => {
           if (data && data.isSynced) {
-            setOneDriveStatus({ isSynced: true, liCount: data.liCount });
+            setOneDriveStatus({
+              isSynced: true,
+              liCount: data.liCount,
+              lastSync: data.lastSync,
+              prodCount: data.prodCount,
+            });
           }
         })
         .catch(() => {});
@@ -149,7 +154,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             onClick={onOpenDataSync}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg border border-sky-200/70 transition-colors whitespace-nowrap shrink-0"
-            title="Sincronizar OneDrive"
+            title={
+              oneDriveStatus?.lastSync
+                ? `Sincronizar OneDrive · Última lectura: ${new Date(oneDriveStatus.lastSync).toLocaleTimeString('es-SV', { timeZone: 'America/El_Salvador', hour: '2-digit', minute: '2-digit' })}${typeof oneDriveStatus.prodCount === 'number' ? ` · ${oneDriveStatus.prodCount.toLocaleString()} mov. del día` : ''}`
+                : 'Sincronizar OneDrive'
+            }
           >
             <div className="relative">
               <Cloud className="w-3.5 h-3.5 text-sky-600" />

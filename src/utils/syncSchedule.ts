@@ -5,16 +5,21 @@ export interface ScheduleStatus {
   nextWindowText: string;
 }
 
+function getElSalvadorDate(now: Date = new Date()): Date {
+  return new Date(now.toLocaleString('en-US', { timeZone: 'America/El_Salvador' }));
+}
+
 /**
- * Checks if current time is within OneDrive automatic sync schedule:
+ * Checks if current time (El Salvador, America/El_Salvador) is within OneDrive automatic sync schedule:
  * - Monday to Friday (1 to 5): 08:05 to 17:30
  * - Saturday (6): 08:05 to 12:30
  * - Sunday (0): Inactive
  */
 export function isWithinSyncSchedule(now: Date = new Date()): boolean {
-  const day = now.getDay(); // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
-  const hours = now.getHours();
-  const minutes = now.getMinutes();
+  const svNow = getElSalvadorDate(now);
+  const day = svNow.getDay(); // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+  const hours = svNow.getHours();
+  const minutes = svNow.getMinutes();
   const timeInMinutes = hours * 60 + minutes;
 
   // Monday (1) to Friday (5)
@@ -36,8 +41,9 @@ export function isWithinSyncSchedule(now: Date = new Date()): boolean {
 }
 
 export function getSyncScheduleInfo(now: Date = new Date()): ScheduleStatus {
+  const svNow = getElSalvadorDate(now);
   const active = isWithinSyncSchedule(now);
-  const day = now.getDay();
+  const day = svNow.getDay();
 
   if (active) {
     const endText = day === 6 ? '12:30 PM' : '5:30 PM';

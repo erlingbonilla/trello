@@ -16,7 +16,23 @@ export interface OneDriveFolderSyncResult {
   pkRecords?: PkOrderRecord[];
   pkFileName?: string;
   pkMonth?: string;
+  prodOk?: boolean;
   timestamp: string;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con OneDrive.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function resolveOneDriveFolderContext(
@@ -26,20 +42,20 @@ export async function resolveOneDriveFolderContext(
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
   // 1. Follow initial redirect from 1drv.ms
-  const r1 = await fetch(shareUrl, {
+  const r1 = await fetchWithTimeout(shareUrl, {
     redirect: 'manual',
     headers: { 'User-Agent': userAgent },
-  });
+  }, 25000);
   const loc1 = r1.headers.get('location');
   if (!loc1) {
     throw new Error('No se pudo resolver el primer redireccionamiento de 1drv.ms.');
   }
 
   // 2. Request OneDrive live destination to get session FedAuth cookie and path
-  const r2 = await fetch(loc1, {
+  const r2 = await fetchWithTimeout(loc1, {
     redirect: 'manual',
     headers: { 'User-Agent': userAgent },
-  });
+  }, 25000);
 
   const getCookies = (res: Response): string[] => {
     if (typeof (res.headers as any).getSetCookie === 'function') {
@@ -66,13 +82,13 @@ export async function resolveOneDriveFolderContext(
   const fileEntries: { Name: string; ServerRelativeUrl: string }[] = [];
 
   while (nextFilesApi) {
-    const listRes = await fetch(nextFilesApi, {
+    const listRes = await fetchWithTimeout(nextFilesApi, {
       headers: {
         Cookie: cookieHeader,
         Accept: 'application/json;odata=verbose',
         'User-Agent': userAgent,
       },
-    });
+    }, 25000);
 
     if (!listRes.ok) {
       throw new Error(`Error ${listRes.status} al consultar archivos de la carpeta en SharePoint.`);
@@ -133,12 +149,12 @@ export async function resolveOneDriveFolderContext(
   const downloadFile = async (serverRelUrl: string): Promise<ArrayBuffer> => {
     const encodedFileUrl = encodeURIComponent(serverRelUrl);
     const downloadApi = `https://onedrive.live.com/personal/${cid.toLowerCase()}/_api/web/GetFileByServerRelativeUrl('${encodedFileUrl}')/$value`;
-    const res = await fetch(downloadApi, {
+    const res = await fetchWithTimeout(downloadApi, {
       headers: {
         Cookie: cookieHeader,
         'User-Agent': userAgent,
       },
-    });
+    }, 60000);
     if (!res.ok) throw new Error(`Error ${res.status} al descargar ${serverRelUrl}`);
     return await res.arrayBuffer();
   };
@@ -376,6 +392,7 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
   // Field equivalences from Comparativo.csv:
   // _tr:            Bodega; Ubicación Origen; Ubicación; Nombre de palet; Código de Producto; Tipo de transacción; Fecha / Hora; Nombre del empleado; Referencia LISA; Referencia SAP; Origen; Lote #; # Serie; Cantidad inicial; Cant. Final; Cant. Delta; UOM
   // Productividad:  Bodega; Fuente ubicación; Ubicación; Nombre de palet; Producto #;          Tipo de transacción; Fecha / Hora; Nombre del empleado; Referencia LISA; Referencia SAP; Origen; No. de lote; Numero de serie; Cant. inicial; Cant. final; Cant. delta; UOM
+  let prodOk = false;
   if (prodFile) {
     try {
       const buffer = await downloadFile(prodFile.ServerRelativeUrl);
@@ -419,6 +436,7 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
           });
         }
       });
+      prodOk = true;
     } catch (err: any) {
       console.error('Error procesando Productividad file:', err);
     }
@@ -448,6 +466,7 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
     pkRecords,
     pkFileName,
     pkMonth,
+    prodOk,
     timestamp: new Date().toISOString(),
   };
 }

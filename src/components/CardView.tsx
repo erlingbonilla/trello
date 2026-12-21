@@ -216,11 +216,28 @@ export const CardView: React.FC<CardViewProps> = ({
                 </span>
               </div>
             ) : isManualTr && card.expectedLines && finishedCodes < card.expectedLines ? (
-              <div className="bg-blue-50 border border-blue-200/80 rounded-lg p-2.5 text-center text-[10.5px] text-blue-900 font-semibold flex items-center justify-center gap-1.5 my-1">
-                <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                <span>
-                  Avance TR: {finishedCodes}/{card.expectedLines} códigos únicos
-                </span>
+              <div className="bg-blue-50 border border-blue-200/80 rounded-lg p-2.5 text-[10.5px] text-blue-900 font-semibold space-y-1.5 my-1">
+                <div className="flex items-center justify-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>
+                    Avance TR: {finishedCodes}/{card.expectedLines} códigos únicos
+                  </span>
+                </div>
+                {finishedCodes > 0 && (
+                  <>
+                    <div className="w-full h-1.5 bg-blue-200/70 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 rounded-full transition-all"
+                        style={{ width: `${Math.min(100, Math.round((finishedCodes / card.expectedLines) * 100))}%` }}
+                      />
+                    </div>
+                    {card.wmsPickerNames && card.wmsPickerNames.length > 0 && (
+                      <div className="text-[9.5px] text-blue-700/90 font-medium text-center truncate">
+                        WMS: {card.wmsPickerNames.join(', ')}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ) : (
               <div className="bg-emerald-50 border border-emerald-200/70 rounded-lg p-2.5 text-center text-[11px] text-emerald-800 font-semibold flex items-center justify-center gap-1.5 my-1">
