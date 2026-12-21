@@ -53,42 +53,114 @@ export const DataSyncModal: React.FC<DataSyncModalProps> = ({
   const [syncingUrl, setSyncingUrl] = useState(false);
   const [folderSyncing, setFolderSyncing] = useState(false);
   const [folderFilesFound, setFolderFilesFound] = useState<string[]>([]);
+  const [serverStatus, setServerStatus] = useState<{
+    isSynced: boolean;
+    isSyncing: boolean;
+    liCount: number;
+    trCount: number;
+    prodCount?: number;
+    lastSync?: string | null;
+    lastSyncError?: string | null;
+  } | null>(null);
+
+  const safeFetchJson = async (url: string, options: RequestInit = {}) => {
+    const res = await fetch(url, options);
+    const text = await res.text();
+    let json: any = null;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error(
+          res.ok
+            ? 'El servidor devolvió una respuesta inesperada.'
+            : `El servidor respondió con error (${res.status}). Puede que esté reiniciando; intenta en unos segundos.`
+        );
+      }
+    } else if (!res.ok) {
+      throw new Error(`El servidor respondió sin datos (${res.status}). Puede que esté reiniciando; intenta en unos segundos.`);
+    }
+    return { res, json };
+  };
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    safeFetchJson('/api/onedrive/status', { cache: 'no-store' })
+      .then(({ json }) => {
+        if (active && json) setServerStatus(json);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const currentLi = getLiOrders();
   const currentTxs = getTransactions();
   const currentBodegas = getBodegas();
+  const displayLiCount = serverStatus?.isSynced ? serverStatus.liCount : currentLi.length;
+  const displayTxCount = serverStatus?.isSynced ? serverStatus.trCount : currentTxs.length;
 
-  // Engine: resolveOneDriveFolderContext via backend API
+  // Engine: resolveOneDriveFolderContext via non-blocking backend API + polling
   const handleSyncFolderAutomated = async () => {
     setFolderSyncing(true);
-    setFeedback(null);
+    setFeedback({
+      type: 'info',
+      message: 'Iniciando lectura de la carpeta de OneDrive en el servidor...',
+    });
     try {
-      const res = await fetch('/api/onedrive/sync-folder', {
+      const { res, json } = await safeFetchJson('/api/onedrive/sync-folder?async=1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folderUrl: oneDriveUrl }),
+        body: JSON.stringify({ folderUrl: oneDriveUrl, async: true }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Error al conectar con la carpeta de OneDrive');
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Error al iniciar la sincronización con OneDrive.');
       }
 
-      setFolderFilesFound(data.filesFound || []);
+      const prevSync = serverStatus?.lastSync || null;
+      let finalStatus: any = null;
+
+      // Poll up to ~120s without holding an open HTTP connection that Render could drop
+      for (let i = 0; i < 60; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const { json: st } = await safeFetchJson('/api/onedrive/status', { cache: 'no-store' });
+        if (!st) continue;
+        setServerStatus(st);
+        if (!st.isSyncing) {
+          // Wait briefly on first poll if backend hasn't flipped isSyncing yet
+          if (i < 2 && st.lastSync === prevSync && !st.lastSyncError) {
+            continue;
+          }
+          finalStatus = st;
+          break;
+        }
+      }
+
+      if (!finalStatus) {
+        throw new Error('La lectura de OneDrive sigue tardando más de lo normal. Cierra y verifica el estado en unos segundos.');
+      }
+
+      if (finalStatus.lastSyncError && (!finalStatus.isSynced || finalStatus.lastSync === prevSync)) {
+        throw new Error(finalStatus.lastSyncError);
+      }
+
+      setFolderFilesFound(finalStatus.filesFound || []);
 
       // Refresh active cards against server transactions in batch
       const activeCards = getCards();
       const orderNumbers = Array.from(new Set(activeCards.map((c: Card) => c.orderNumber)));
       if (orderNumbers.length > 0) {
         try {
-          const batchRes = await fetch('/api/onedrive/batch-transactions', {
+          const { json: batchData } = await safeFetchJson('/api/onedrive/batch-transactions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ orderNumbers }),
           });
-          const batchData = await batchRes.json();
-          if (batchData.success && batchData.transactions?.length > 0) {
+          if (batchData?.success && batchData.transactions?.length > 0) {
             const existingTxs = getTransactions();
             const mergedTxs = [
               ...batchData.transactions,
@@ -101,10 +173,18 @@ export const DataSyncModal: React.FC<DataSyncModalProps> = ({
         }
       }
 
-      const syncResult = syncCardsWithTransactions();
+      await pullBoardStateFromServer();
+      syncCardsWithTransactions();
+      const syncTimeText = finalStatus.lastSync
+        ? new Date(finalStatus.lastSync).toLocaleTimeString('es-SV', {
+            timeZone: 'America/El_Salvador',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
       setFeedback({
         type: 'success',
-        message: `¡Sincronización automática de carpeta completada con éxito! Archivos procesados: ${data.filesFound.join(', ')}. Base de datos en servidor: ${data.liCount} líneas de _li y ${data.trCount} transacciones de _tr y Productividad.`,
+        message: `¡Sincronización completada${syncTimeText ? ` (${syncTimeText})` : ''}! Base de datos en servidor: ${(finalStatus.liCount || 0).toLocaleString()} líneas de _li, ${(finalStatus.trCount || 0).toLocaleString()} movimientos ST (${(finalStatus.prodCount || 0).toLocaleString()} del día).`,
       });
       onDataRefreshed();
     } catch (err: any) {
@@ -350,13 +430,12 @@ export const DataSyncModal: React.FC<DataSyncModalProps> = ({
       const orderNumbers = Array.from(new Set(activeCards.map((c: Card) => c.orderNumber)));
       if (orderNumbers.length > 0) {
         try {
-          const batchRes = await fetch('/api/onedrive/batch-transactions', {
+          const { json: batchData } = await safeFetchJson('/api/onedrive/batch-transactions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ orderNumbers }),
           });
-          const batchData = await batchRes.json();
-          if (batchData.success && batchData.transactions?.length > 0) {
+          if (batchData?.success && batchData.transactions?.length > 0) {
             const existingTxs = getTransactions();
             const mergedTxs = [
               ...batchData.transactions,
@@ -527,17 +606,23 @@ export const DataSyncModal: React.FC<DataSyncModalProps> = ({
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
               <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">Órdenes en _li</div>
               <div className="text-xl font-bold font-mono text-slate-900 tabular-nums">
-                {currentLi.length}
+                {displayLiCount.toLocaleString()}
               </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">Líneas de producto</div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                {serverStatus?.isSynced ? 'En servidor (OneDrive)' : 'Líneas locales de muestra'}
+              </div>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
               <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">Transacciones _tr / Prod</div>
               <div className="text-xl font-bold font-mono text-slate-900 tabular-nums">
-                {currentTxs.length}
+                {displayTxCount.toLocaleString()}
               </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">Movimientos registrados</div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                {serverStatus?.isSynced && serverStatus.lastSync
+                  ? `Actualizado ${new Date(serverStatus.lastSync).toLocaleTimeString('es-SV', { timeZone: 'America/El_Salvador', hour: '2-digit', minute: '2-digit' })}`
+                  : 'Movimientos locales'}
+              </div>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">

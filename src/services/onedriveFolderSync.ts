@@ -2,6 +2,9 @@ import * as XLSX from 'xlsx';
 import { parseCsvText, parsePkRecords } from './fileParser';
 import { normalizeOrderNumber, normalizeProductCode } from '../utils/productUtils';
 import { LiOrderRecord, TransactionRecord, PkOrderRecord } from '../types';
+import { isSTLocation } from '../data/bodegasCatalog';
+
+const RELEVANT_TX_TYPES = new Set(['PI', 'DL', 'PIREQ', 'REQDEL', 'PIPROD', 'TRPROD']);
 
 export interface OneDriveFolderSyncResult {
   success: boolean;
@@ -129,12 +132,17 @@ export async function resolveOneDriveFolderContext(
   const pkMonthMatch = currentPkFile?.Name.match(/(\d{6})/);
   const pkMonthPrefix = pkMonthMatch ? pkMonthMatch[1] : currentYearMonth;
 
-  // Include top 2 newest _tr files AND any _tr file matching the selected _pk month
+  // Include current-month _tr file; include previous month's _tr ONLY during the first 7 days of the month
+  // to keep memory well under Render's 512 MB limit.
   const trFilesToLoadMap = new Map<string, { Name: string; ServerRelativeUrl: string }>();
-  trFiles.slice(0, 2).forEach(f => trFilesToLoadMap.set(f.Name, f));
   const matchingMonthTr = trFiles.find(f => f.Name.startsWith(pkMonthPrefix) || f.Name.includes(pkMonthPrefix));
   if (matchingMonthTr) {
     trFilesToLoadMap.set(matchingMonthTr.Name, matchingMonthTr);
+  } else if (trFiles[0]) {
+    trFilesToLoadMap.set(trFiles[0].Name, trFiles[0]);
+  }
+  if (svNow.getDate() <= 7 && trFiles.length > 1) {
+    trFiles.slice(0, 2).forEach(f => trFilesToLoadMap.set(f.Name, f));
   }
   const trFilesToLoad = Array.from(trFilesToLoadMap.values());
 
@@ -311,131 +319,164 @@ export async function resolveOneDriveFolderContext(
     }
   }
 
-// Helper to ensure sheet['!ref'] covers all populated cell coordinates
-function fixSheetRef(sheet: XLSX.WorkSheet) {
-  const cellKeys = Object.keys(sheet).filter(k => !k.startsWith('!'));
-  let minR = Infinity, maxR = 0, minC = Infinity, maxC = 0;
-  for (const key of cellKeys) {
-    const match = key.match(/^([A-Z]+)([0-9]+)$/);
-    if (!match) continue;
-    const colStr = match[1];
-    const rowNum = parseInt(match[2], 10) - 1;
-    let colNum = 0;
-    for (let i = 0; i < colStr.length; i++) {
-      colNum = colNum * 26 + (colStr.charCodeAt(i) - 64);
+  // Always recover broken '!ref' (e.g. Productividad.xlsx exports '!ref: A1:C1' with 20k+ real cells)
+  function fixSheetRef(sheet: XLSX.WorkSheet) {
+    const cellKeys = Object.keys(sheet).filter(k => !k.startsWith('!'));
+    let minR = Infinity, maxR = 0, minC = Infinity, maxC = 0;
+    for (const key of cellKeys) {
+      const match = key.match(/^([A-Z]+)([0-9]+)$/);
+      if (!match) continue;
+      const colStr = match[1];
+      const rowNum = parseInt(match[2], 10) - 1;
+      let colNum = 0;
+      for (let i = 0; i < colStr.length; i++) {
+        colNum = colNum * 26 + (colStr.charCodeAt(i) - 64);
+      }
+      colNum -= 1;
+      if (rowNum < minR) minR = rowNum;
+      if (rowNum > maxR) maxR = rowNum;
+      if (colNum < minC) minC = colNum;
+      if (colNum > maxC) maxC = colNum;
     }
-    colNum -= 1;
-    if (rowNum < minR) minR = rowNum;
-    if (rowNum > maxR) maxR = rowNum;
-    if (colNum < minC) minC = colNum;
-    if (colNum > maxC) maxC = colNum;
+    if (minR !== Infinity) {
+      sheet['!ref'] = XLSX.utils.encode_range({
+        s: { r: minR, c: minC },
+        e: { r: maxR, c: maxC },
+      });
+    }
   }
-  if (minR !== Infinity) {
-    sheet['!ref'] = XLSX.utils.encode_range({
-      s: { r: minR, c: minC },
-      e: { r: maxR, c: maxC },
-    });
-  }
-}
 
-  // 5. Download and parse _tr (historical transactions across current & previous month)
+  const findHeaderIdx = (headers: string[], candidates: string[]): number => {
+    for (const c of candidates) {
+      const exact = headers.indexOf(c);
+      if (exact >= 0) return exact;
+    }
+    for (const c of candidates) {
+      const partial = headers.findIndex(h => h.includes(c));
+      if (partial >= 0) return partial;
+    }
+    return -1;
+  };
+
+  const parseTransactionsFromBuffer = (
+    buffer: ArrayBuffer,
+    source: '_tr' | 'productividad',
+    idPrefix: string,
+    filterToStRelevant: boolean
+  ) => {
+    const readSheetRows = (useDense: boolean): any[][] => {
+      let wb: XLSX.WorkBook | null = XLSX.read(buffer, {
+        type: 'buffer',
+        dense: useDense,
+        cellFormula: false,
+        cellHTML: false,
+        cellStyles: false,
+        cellText: false,
+      });
+      const sheetName = wb.SheetNames[0];
+      const sheet = wb.Sheets[sheetName];
+      if (!sheet) return [];
+      if (!useDense) {
+        fixSheetRef(sheet);
+      }
+      const out: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+      wb = null;
+      return out;
+    };
+
+    // Productividad.xlsx is tiny (~125 KB) and has a broken '!ref: A1:C1' header, so always use normal mode + fixSheetRef.
+    // Large monthly _tr files try low-memory dense mode first and fall back to normal mode only if '!ref' looks truncated.
+    let rows = source === 'productividad' ? readSheetRows(false) : readSheetRows(true);
+    if (source === '_tr' && rows.length <= 2) {
+      rows = readSheetRows(false);
+    }
+    if (rows.length < 2) return;
+
+    const headers = rows[0].map((h: any) => String(h ?? '').trim().toLowerCase());
+    const idxBodega = findHeaderIdx(headers, ['bodega']);
+    const idxOrigUbic = findHeaderIdx(headers, ['ubicación origen', 'ubicacion origen', 'fuente ubicación', 'fuente ubicacion']);
+    const idxUbic = findHeaderIdx(headers, ['ubicación', 'ubicacion']);
+    const idxPallet = findHeaderIdx(headers, ['nombre de palet', 'pallet']);
+    const idxProd = findHeaderIdx(headers, ['producto #', 'código de producto', 'codigo de producto', 'producto']);
+    const idxType = findHeaderIdx(headers, ['tipo de transacción', 'tipo de transaccion']);
+    const idxDate = findHeaderIdx(headers, ['fecha / hora', 'fecha/hora', 'fecha']);
+    const idxEmp = findHeaderIdx(headers, ['nombre del empleado', 'empleado']);
+    const idxLisa = findHeaderIdx(headers, ['referencia lisa', 'ref lisa']);
+    const idxSap = findHeaderIdx(headers, ['referencia sap', 'ref sap']);
+    const idxOrigin = findHeaderIdx(headers, ['origen']);
+    const idxLot = findHeaderIdx(headers, ['no. de lote', 'lote #', 'lote']);
+    const idxSerial = findHeaderIdx(headers, ['numero de serie', '# serie', 'serie']);
+    const idxInitQty = findHeaderIdx(headers, ['cantidad inicial', 'cant. inicial']);
+    const idxFinalQty = findHeaderIdx(headers, ['cant. final']);
+    const idxDelta = findHeaderIdx(headers, ['cant. delta', 'delta']);
+    const idxUom = findHeaderIdx(headers, ['uom']);
+
+    const nowMs = Date.now();
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || row.length === 0) continue;
+
+      const txType = idxType >= 0 ? String(row[idxType] ?? '').trim().toUpperCase() : '';
+      const bodega = idxBodega >= 0 ? String(row[idxBodega] ?? '600').trim() : '600';
+
+      if (filterToStRelevant) {
+        if (!RELEVANT_TX_TYPES.has(txType) || !isSTLocation(bodega)) continue;
+      }
+
+      const sapRef = idxSap >= 0 ? String(row[idxSap] ?? '').trim() : '';
+      const rawProd = idxProd >= 0 ? row[idxProd] : '';
+      const productCode = normalizeProductCode(String(rawProd ?? ''));
+      if (!sapRef && !productCode) continue;
+
+      const rawDelta = idxDelta >= 0 ? row[idxDelta] : 0;
+      const cantDelta = typeof rawDelta === 'number'
+        ? rawDelta
+        : parseFloat(String(rawDelta ?? '0').replace(',', '.')) || 0;
+      const rawInit = idxInitQty >= 0 ? row[idxInitQty] : 0;
+      const rawFinal = idxFinalQty >= 0 ? row[idxFinalQty] : 0;
+
+      transactions.push({
+        id: `${idPrefix}_${nowMs}_${i}`,
+        source,
+        bodega,
+        origenUbicacion: idxOrigUbic >= 0 ? String(row[idxOrigUbic] ?? '').trim() : '',
+        ubicacion: idxUbic >= 0 ? String(row[idxUbic] ?? '').trim() : '',
+        palletName: idxPallet >= 0 ? String(row[idxPallet] ?? '').trim() : '',
+        productCode,
+        transactionType: txType,
+        dateTime: idxDate >= 0 ? String(row[idxDate] ?? '').trim() : '',
+        employeeName: idxEmp >= 0 ? String(row[idxEmp] ?? 'Operador').trim() : 'Operador',
+        lisaRef: idxLisa >= 0 ? String(row[idxLisa] ?? '').trim() : '',
+        sapRef,
+        orderNumber: normalizeOrderNumber(sapRef),
+        origin: idxOrigin >= 0 ? String(row[idxOrigin] ?? '').trim() : '',
+        lotNumber: idxLot >= 0 ? String(row[idxLot] ?? '').trim() : '',
+        serialNumber: idxSerial >= 0 ? String(row[idxSerial] ?? '').trim() : '',
+        initialQty: typeof rawInit === 'number' ? rawInit : parseFloat(String(rawInit ?? '0').replace(',', '.')) || 0,
+        finalQty: typeof rawFinal === 'number' ? rawFinal : parseFloat(String(rawFinal ?? '0').replace(',', '.')) || 0,
+        cantDelta,
+        uom: idxUom >= 0 ? String(row[idxUom] ?? 'UND').trim() : 'UND',
+      });
+    }
+  };
+
+  // 5. Download and parse _tr (historical transactions filtered to ST picking/dispatch for low RAM)
   for (let fileIdx = 0; fileIdx < trFilesToLoad.length; fileIdx++) {
     const trFile = trFilesToLoad[fileIdx];
     try {
       const buffer = await downloadFile(trFile.ServerRelativeUrl);
-      const wb = XLSX.read(buffer, { type: 'buffer' });
-      const sheetName = wb.SheetNames[0];
-      const sheet = wb.Sheets[sheetName];
-      fixSheetRef(sheet);
-      const jsonRows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-
-      jsonRows.forEach((row, idx) => {
-        const sapRef = String(row['Referencia SAP'] || row['Ref SAP'] || '').trim();
-        const productCode = normalizeProductCode(
-          row['Código de Producto'] || row['Codigo de Producto'] || row['Producto #'] || row['Producto'] || ''
-        );
-        const rawDelta = row['Cant. Delta'] || row['Cant. delta'] || row['Delta'] || '0';
-        const cantDelta = parseFloat(String(rawDelta).replace(',', '.')) || 0;
-        const txType = String(row['Tipo de transacción'] || row['Tipo de transaccion'] || '').trim().toUpperCase();
-
-        if (sapRef || productCode) {
-          transactions.push({
-            id: `tr_${fileIdx}_${Date.now()}_${idx}`,
-            source: '_tr',
-            bodega: String(row['Bodega'] || '600').trim(),
-            origenUbicacion: String(row['Ubicación Origen'] || row['Ubicacion Origen'] || row['Fuente ubicación'] || '').trim(),
-            ubicacion: String(row['Ubicación'] || row['Ubicacion'] || '').trim(),
-            palletName: String(row['Nombre de palet'] || '').trim(),
-            productCode,
-            transactionType: txType,
-            dateTime: String(row['Fecha / Hora'] || '').trim(),
-            employeeName: String(row['Nombre del empleado'] || 'Operador').trim(),
-            lisaRef: String(row['Referencia LISA'] || '').trim(),
-            sapRef,
-            orderNumber: normalizeOrderNumber(sapRef),
-            origin: String(row['Origen'] || '').trim(),
-            lotNumber: String(row['Lote #'] || row['No. de lote'] || '').trim(),
-            serialNumber: String(row['# Serie'] || row['Numero de serie'] || '').trim(),
-            initialQty: parseFloat(String(row['Cantidad inicial'] || row['Cant. inicial'] || '0').replace(',', '.')) || 0,
-            finalQty: parseFloat(String(row['Cant. Final'] || row['Cant. final'] || '0').replace(',', '.')) || 0,
-            cantDelta,
-            uom: String(row['UOM'] || 'UND').trim(),
-          });
-        }
-      });
+      parseTransactionsFromBuffer(buffer, '_tr', `tr_${fileIdx}`, true);
     } catch (err: any) {
       console.error(`Error procesando _tr file (${trFile.Name}):`, err);
     }
   }
 
   // 6. Download and parse Productividad (current day live transactions)
-  // Field equivalences from Comparativo.csv:
-  // _tr:            Bodega; Ubicación Origen; Ubicación; Nombre de palet; Código de Producto; Tipo de transacción; Fecha / Hora; Nombre del empleado; Referencia LISA; Referencia SAP; Origen; Lote #; # Serie; Cantidad inicial; Cant. Final; Cant. Delta; UOM
-  // Productividad:  Bodega; Fuente ubicación; Ubicación; Nombre de palet; Producto #;          Tipo de transacción; Fecha / Hora; Nombre del empleado; Referencia LISA; Referencia SAP; Origen; No. de lote; Numero de serie; Cant. inicial; Cant. final; Cant. delta; UOM
   let prodOk = false;
   if (prodFile) {
     try {
       const buffer = await downloadFile(prodFile.ServerRelativeUrl);
-      const wb = XLSX.read(buffer, { type: 'buffer' });
-      const sheetName = wb.SheetNames[0];
-      const sheet = wb.Sheets[sheetName];
-      fixSheetRef(sheet);
-      const jsonRows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-
-      jsonRows.forEach((row, idx) => {
-        const sapRef = String(row['Referencia SAP'] || row['Ref SAP'] || '').trim();
-        const productCode = normalizeProductCode(
-          row['Producto #'] || row['Código de Producto'] || row['Codigo de Producto'] || row['Producto'] || ''
-        );
-        const rawDelta = row['Cant. delta'] || row['Cant. Delta'] || row['Delta'] || '0';
-        const cantDelta = parseFloat(String(rawDelta).replace(',', '.')) || 0;
-        const txType = String(row['Tipo de transacción'] || row['Tipo de transaccion'] || '').trim().toUpperCase();
-
-        if (sapRef || productCode) {
-          transactions.push({
-            id: `prod_${Date.now()}_${idx}`,
-            source: 'productividad',
-            bodega: String(row['Bodega'] || '600').trim(),
-            origenUbicacion: String(row['Fuente ubicación'] || row['Fuente ubicacion'] || row['Ubicación Origen'] || '').trim(),
-            ubicacion: String(row['Ubicación'] || row['Ubicacion'] || '').trim(),
-            palletName: String(row['Nombre de palet'] || '').trim(),
-            productCode,
-            transactionType: txType,
-            dateTime: String(row['Fecha / Hora'] || '').trim(),
-            employeeName: String(row['Nombre del empleado'] || 'Operador').trim(),
-            lisaRef: String(row['Referencia LISA'] || row['Ref LISA'] || '').trim(),
-            sapRef,
-            orderNumber: normalizeOrderNumber(sapRef),
-            origin: String(row['Origen'] || '').trim(),
-            lotNumber: String(row['No. de lote'] || row['Lote #'] || '').trim(),
-            serialNumber: String(row['Numero de serie'] || row['# Serie'] || '').trim(),
-            initialQty: parseFloat(String(row['Cant. inicial'] || row['Cantidad inicial'] || '0').replace(',', '.')) || 0,
-            finalQty: parseFloat(String(row['Cant. final'] || row['Cant. Final'] || '0').replace(',', '.')) || 0,
-            cantDelta,
-            uom: String(row['UOM'] || 'UND').trim(),
-          });
-        }
-      });
+      parseTransactionsFromBuffer(buffer, 'productividad', 'prod', false);
       prodOk = true;
     } catch (err: any) {
       console.error('Error procesando Productividad file:', err);

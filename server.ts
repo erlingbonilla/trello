@@ -1693,8 +1693,22 @@ async function startServer() {
 
   // API endpoint implementing resolveOneDriveFolderContext (lightweight summary, no 30MB payload)
   app.post('/api/onedrive/sync-folder', async (req, res) => {
+    const folderUrl = req.body?.folderUrl;
+    const isAsync = req.query?.async === '1' || req.body?.async === true;
+
+    if (isAsync) {
+      performFolderSync(folderUrl).catch(err => {
+        console.warn('[Manual Sync] OneDrive background sync error:', err?.message || err);
+      });
+      return res.status(202).json({
+        success: true,
+        started: true,
+        isSyncing: true,
+        message: 'Sincronización con OneDrive iniciada en segundo plano.',
+      });
+    }
+
     try {
-      const folderUrl = req.body?.folderUrl;
       const result = await performFolderSync(folderUrl);
       return res.json({
         success: true,
@@ -1702,6 +1716,7 @@ async function startServer() {
         filesFound: result.filesFound,
         liCount: result.liCount,
         trCount: (result.trCount || 0) + (result.prodCount || 0),
+        prodCount: result.prodCount || 0,
         timestamp: result.timestamp,
       });
     } catch (error: any) {
