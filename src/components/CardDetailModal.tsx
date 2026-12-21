@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Card, User } from '../types';
 import { getTransactions, pullBoardStateFromServer } from '../services/dataStorage';
 import { getLabelById } from '../data/labels';
+import * as XLSX from 'xlsx';
 import { getTimeElapsed } from '../utils/timeAgo';
-import { X, CheckCircle2, Clock, Activity, BarChart2, Radio, Check } from 'lucide-react';
+import { X, CheckCircle2, Clock, Activity, BarChart2, Radio, Check, Download } from 'lucide-react';
 
 interface CardDetailModalProps {
   card: Card | null;
@@ -25,6 +26,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const [trNote, setTrNote] = useState('');
   const [trLines, setTrLines] = useState('');
   const [savingTr, setSavingTr] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (card) {
@@ -81,6 +83,120 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   // Find all transactions associated with this order from WMS / OneDrive
   const allTxs = getTransactions();
   const orderTxs = allTxs.filter(t => t.orderNumber === card.orderNumber);
+
+  const formatWmsDate = (val?: string): string => {
+    const str = String(val || '').trim();
+    if (/^\d{5}(\.\d+)?$/.test(str)) {
+      const serial = parseFloat(str);
+      if (Number.isFinite(serial) && serial > 20000 && serial < 80000) {
+        const dt = new Date(Math.round((serial - 25569) * 86400 * 1000));
+        if (!isNaN(dt.getTime())) {
+          const yyyy = dt.getUTCFullYear();
+          const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(dt.getUTCDate()).padStart(2, '0');
+          const hh = String(dt.getUTCHours()).padStart(2, '0');
+          const min = String(dt.getUTCMinutes()).padStart(2, '0');
+          const ss = String(dt.getUTCSeconds()).padStart(2, '0');
+          return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+        }
+      }
+    }
+    return str;
+  };
+
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      let txsToExport = orderTxs;
+      try {
+        const res = await fetch('/api/onedrive/batch-transactions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderNumbers: [card.orderNumber] }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.success && Array.isArray(json.transactions) && json.transactions.length > 0) {
+            txsToExport = json.transactions;
+          }
+        }
+      } catch {
+        // Fallback to local cached transactions
+      }
+
+      const summaryRows = (card.items || []).map(item => {
+        const picked = item.pickedQty || 0;
+        const dispatched = item.dispatchedQty || 0;
+        const remaining = Math.max(0, (item.requestedQty || 0) - picked);
+        const isDone = isDespacho ? item.isDispatched : item.isFinished;
+        return {
+          Orden: card.orderNumber,
+          Tipo: card.type,
+          Codigo: item.productCode,
+          Descripcion: item.description,
+          Bodega: item.bodegaCode,
+          Ubicacion: item.location,
+          'Cant. Solicitada': item.requestedQty || 0,
+          'Pickeado WMS': picked,
+          'Saldo Pendiente': remaining,
+          Despachado: dispatched,
+          Estado: isDone ? 'Listo' : 'Pendiente',
+        };
+      });
+
+      const wb = XLSX.utils.book_new();
+      const wsCodes = XLSX.utils.json_to_sheet(
+        summaryRows.length > 0
+          ? summaryRows
+          : [{ Orden: card.orderNumber, Tipo: card.type, Nota: 'Sin códigos pickeados todavía' }]
+      );
+      wsCodes['!cols'] = [
+        { wch: 12 },
+        { wch: 6 },
+        { wch: 14 },
+        { wch: 44 },
+        { wch: 18 },
+        { wch: 10 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 12 },
+        { wch: 11 },
+      ];
+      XLSX.utils.book_append_sheet(wb, wsCodes, 'Avance por Codigo');
+
+      if (txsToExport.length > 0) {
+        const txRows = txsToExport.map(t => ({
+          'Fecha/Hora': formatWmsDate(t.dateTime),
+          'Operador WMS': t.employeeName,
+          Tipo: t.transactionType,
+          Codigo: t.productCode,
+          'Cant. Delta': t.cantDelta,
+          Bodega: t.bodega,
+          Ubicacion: t.ubicacion,
+          'Ref SAP': t.sapRef,
+          'Ref LISA': t.lisaRef,
+        }));
+        const wsTx = XLSX.utils.json_to_sheet(txRows);
+        wsTx['!cols'] = [
+          { wch: 20 },
+          { wch: 22 },
+          { wch: 9 },
+          { wch: 14 },
+          { wch: 11 },
+          { wch: 18 },
+          { wch: 14 },
+          { wch: 16 },
+          { wch: 14 },
+        ];
+        XLSX.utils.book_append_sheet(wb, wsTx, 'Movimientos WMS');
+      }
+
+      XLSX.writeFile(wb, `${card.type}_${card.orderNumber}_pickeado.xlsx`);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Type styling
   const typeBadgeClass = {
@@ -262,14 +378,26 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
 
           {/* Products Table */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <BarChart2 className="w-4 h-4 text-slate-600" />
                 <span>Productos y Avance por Código ({card.items.length})</span>
               </h3>
-              <span className="text-[11px] font-mono font-medium text-slate-500">
-                Filtrado: Bodegas ST
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono font-medium text-slate-500">
+                  Filtrado: Bodegas ST
+                </span>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={exporting || (card.items.length === 0 && orderTxs.length === 0)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 border border-emerald-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  title="Descargar los códigos pickeados y movimientos WMS en Excel para comparar con lo pendiente"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>{exporting ? 'Exportando...' : 'Descargar Excel'}</span>
+                </button>
+              </div>
             </div>
 
             <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
